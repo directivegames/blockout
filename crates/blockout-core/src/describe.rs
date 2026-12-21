@@ -57,10 +57,15 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
             } else {
                 format!(", {}", extras.join(", "))
             };
+            let walls = if r.walls {
+                format!(", walls {} m high", r.h)
+            } else {
+                String::new()
+            };
             let _ = writeln!(
                 s,
-                "- {}: {} x {} m, floor at y {}, walls {} m high, centre ({}, {}){extras}",
-                r.name, r.w, r.d, r.y, r.h, r.x, r.z
+                "- {}: {} x {} m, floor at y {}{walls}, centre ({}, {}){extras}",
+                r.name, r.w, r.d, r.y, r.x, r.z
             );
             for p in &level.pieces {
                 if let Piece::Opening(o) = p

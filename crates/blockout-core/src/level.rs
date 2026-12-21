@@ -270,9 +270,10 @@ impl Role {
         self != Role::Deco
     }
 
-    /// The player may stand on its top.
+    /// The player may stand on its top. Not on walls: their tops are too
+    /// thin and rarely meant to be walked on (use `solid` for that).
     pub fn standable(self) -> bool {
-        !matches!(self, Role::Danger | Role::Blocker | Role::Deco)
+        !matches!(self, Role::Wall | Role::Danger | Role::Blocker | Role::Deco)
     }
 
     pub fn name(self) -> &'static str {
@@ -902,7 +903,7 @@ impl Level {
                 }
             }
         }
-        if !(self.grid > 0.0) {
+        if self.grid.is_nan() || self.grid <= 0.0 {
             bail!("grid must be more than 0");
         }
         Ok(())

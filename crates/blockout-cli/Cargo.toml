@@ -1,9 +1,16 @@
 [package]
 name = "blockout-cli"
+description = "Blockout from the command line, and its MCP server for AI agents."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+base64.workspace = true
 blockout-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

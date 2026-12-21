@@ -1,0 +1,394 @@
+//! The MCP server: Blockout's commands as tools an AI agent can call
+//! (Claude Code, Codex, Cursor and others). JSON-RPC 2.0, one message per
+//! line on stdin and stdout. Images come back as image content, so the
+//! agent can look at them.
+//!
+//! Set it up in an agent as a stdio server running `blockout-cli mcp`.
+//! Relative file paths are taken from the folder the server runs in.
+
+use std::collections::HashMap;
+use std::io::{BufRead as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+use base64::Engine as _;
+use blockout_core::level::{Level, Preset};
+use serde_json::{Value, json};
+
+use crate::ops;
+
+/// Runs until stdin closes.
+pub fn serve() -> Result<()> {
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    let mut server = Server::default();
+    for line in stdin.lock().lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(msg) => server.handle(&msg),
+            Err(e) => Some(json!({
+                "jsonrpc": "2.0", "id": null,
+                "error": { "code": -32700, "message": format!("not JSON: {e}") },
+            })),
+        };
+        if let Some(reply) = reply {
+            writeln!(stdout, "{}", serde_json::to_string(&reply)?)?;
+            stdout.flush()?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Server {
+    /// Each file as it was when this session first touched it, for `diff`.
+    first_seen: HashMap<PathBuf, Level>,
+}
+
+impl Server {
+    fn handle(&mut self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id").cloned();
+        let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
+        // Notifications get no reply.
+        let id = id?;
+        let result = match method {
+            "initialize" => {
+                let version = msg["params"]["protocolVersion"]
+                    .as_str()
+                    .unwrap_or("2025-06-18")
+                    .to_string();
+                Ok(json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "blockout", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": INSTRUCTIONS,
+                }))
+            }
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({ "tools": tools() })),
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("");
+                let args = msg["params"]["arguments"].clone();
+                Ok(match self.call(name, &args) {
+                    Ok(content) => json!({ "content": content, "isError": false }),
+                    Err(e) => json!({
+                        "content": [{ "type": "text", "text": format!("{e:#}") }],
+                        "isError": true,
+                    }),
+                })
+            }
+            _ => Err(json!({ "code": -32601, "message": format!("unknown method {method:?}") })),
+        };
+        Some(match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
+        })
+    }
+
+    fn remember(&mut self, path: &Path) {
+        if !self.first_seen.contains_key(path)
+            && let Ok(level) = Level::load(path)
+        {
+            self.first_seen.insert(path.to_path_buf(), level);
+        }
+    }
+
+    fn call(&mut self, name: &str, args: &Value) -> Result<Vec<Value>> {
+        let file = || -> Result<PathBuf> {
+            args["file"]
+                .as_str()
+                .map(PathBuf::from)
+                .context("missing \"file\"")
+        };
+        let text = |s: String| vec![json!({ "type": "text", "text": s })];
+        match name {
+            "blockout_new" => {
+                let preset = match args["preset"].as_str() {
+                    Some(p) => Preset::parse(p).with_context(|| format!("unknown preset {p:?}"))?,
+                    None => Preset::Fps,
+                };
+                let f = file()?;
+                let msg = ops::new_level(
+                    &f,
+                    preset,
+                    args["name"].as_str().unwrap_or(""),
+                    args["force"].as_bool().unwrap_or(false),
+                )?;
+                self.remember(&f);
+                Ok(text(msg))
+            }
+            "blockout_edit" => {
+                let f = file()?;
+                self.remember(&f);
+                let commands = match &args["commands"] {
+                    Value::String(s) => ops::parse_commands(s)?,
+                    v @ (Value::Array(_) | Value::Object(_)) => {
+                        ops::parse_commands(&serde_json::to_string(v)?)?
+                    }
+                    _ => bail!("missing \"commands\": a list of edit commands"),
+                };
+                let out = ops::edit(&f, &commands, args["dry_run"].as_bool().unwrap_or(false))?;
+                Ok(text(serde_json::to_string_pretty(&out)?))
+            }
+            "blockout_describe" => {
+                let f = file()?;
+                self.remember(&f);
+                Ok(text(ops::describe_file(&f)?))
+            }
+            "blockout_check" => {
+                let f = file()?;
+                self.remember(&f);
+                let (_, report) = ops::check_file(&f)?;
+                Ok(text(ops::report_text(&report)))
+            }
+            "blockout_render" => {
+                let f = file()?;
+                self.remember(&f);
+                let level = Level::load(&f)?;
+                let mut r = ops::RenderArgs::default();
+                if let Some(v) = args["view"].as_str() {
+                    r.view = v.to_string();
+                }
+                r.width = args["width"].as_u64().unwrap_or(0) as u32;
+                r.height = args["height"].as_u64().unwrap_or(0) as u32;
+                if r.view != "plan" && r.width == 0 {
+                    (r.width, r.height) = (1280, 800);
+                }
+                r.cut = args["cut"].as_f64().map(|c| c as f32);
+                r.labels = args["labels"].as_bool().unwrap_or(true);
+                r.checks = args["checks"].as_bool().unwrap_or(true);
+                if let Some(h) = args["highlight"].as_array() {
+                    r.highlight = h
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect();
+                }
+                let png = ops::render(&level, &r)?;
+                let mut out = vec![image(&png)];
+                if let Some(p) = args["out"].as_str() {
+                    std::fs::write(p, &png).with_context(|| p.to_string())?;
+                    out.push(json!({ "type": "text", "text": format!("Also saved to {p}.") }));
+                }
+                Ok(out)
+            }
+            "blockout_diff" => {
+                let f = file()?;
+                let new = Level::load(&f)?;
+                let old = match args["old"].as_str() {
+                    Some(p) => Level::load(Path::new(p))?,
+                    None => self
+                        .first_seen
+                        .get(&f)
+                        .cloned()
+                        .context("no earlier version: pass \"old\", or touch the file with another tool first")?,
+                };
+                let png = ops::diff(&old, &new, &ops::RenderArgs::default())?;
+                let d = blockout_core::plan::diff(&old, &new);
+                Ok(vec![
+                    image(&png),
+                    json!({ "type": "text", "text": format!(
+                        "Added: {:?}\nRemoved: {:?}\nChanged: {:?}", d.added, d.removed, d.changed
+                    )}),
+                ])
+            }
+            "blockout_play" => {
+                let f = file()?;
+                let level = Level::load(&f)?;
+                let route = match &args["route"] {
+                    Value::Null => None,
+                    v => Some(
+                        serde_json::from_value::<Vec<[f32; 3]>>(v.clone())
+                            .context("\"route\" should be a list of [x, y, z] points")?,
+                    ),
+                };
+                let result =
+                    crate::play::play(&level, route, !args["walk"].as_bool().unwrap_or(false))?;
+                let mut out = vec![json!({
+                    "type": "text",
+                    "text": serde_json::to_string_pretty(&result)?,
+                })];
+                if let Ok(png) = crate::play::trail_png(&level, &result) {
+                    out.push(image(&png));
+                }
+                Ok(out)
+            }
+            "blockout_export" => {
+                let out = args["out"].as_str().context("missing \"out\"")?;
+                Ok(text(ops::export(&file()?, Path::new(out))?))
+            }
+            "blockout_schema" => Ok(text(ops::schema())),
+            other => bail!("unknown tool {other:?}"),
+        }
+    }
+}
+
+fn image(png: &[u8]) -> Value {
+    json!({
+        "type": "image",
+        "data": base64::engine::general_purpose::STANDARD.encode(png),
+        "mimeType": "image/png",
+    })
+}
+
+const INSTRUCTIONS: &str = "Blockout builds game levels from simple shapes. A level is a \
+.blockout.json file: player sizes and a list of pieces (room, block, ramp, stairs, pillar, \
+opening, cut, marker, note). Axes: x east, y up, z south, metres; pieces are placed by the \
+centre of their footprint (x, z) and the height of their bottom (y). Rooms get a floor and four \
+walls; rooms that touch share a wall; an opening (door or window) on a room's side cuts it. \
+Workflow: blockout_new, then blockout_edit with a list of commands, then blockout_render \
+(view plan) and blockout_check to see the result, and fix the problems. A level needs a \
+start marker, and usually a goal marker. The Blockout app reloads the file when it changes, \
+so a person watching sees each edit.";
+
+fn file_prop() -> Value {
+    json!({ "type": "string", "description": "Path of the .blockout.json level file." })
+}
+
+fn tools() -> Value {
+    let commands_doc = "Edit commands, applied in order as one change (all or none). Each is an \
+object with \"op\": \
+{\"op\":\"add\",\"piece\":{\"kind\":\"room\",\"name\":\"hall\",\"x\":0,\"z\":0,\"w\":10,\"d\":8,\"h\":3.5}}, \
+{\"op\":\"add\",\"piece\":{\"kind\":\"opening\",\"room\":\"hall\",\"side\":\"east\",\"offset\":0,\"width\":1.5,\"height\":2.5}}, \
+{\"op\":\"add\",\"piece\":{\"kind\":\"block\",\"x\":2,\"y\":0,\"z\":1,\"w\":2,\"h\":1,\"d\":0.5,\"role\":\"cover\"}}, \
+{\"op\":\"add\",\"piece\":{\"kind\":\"stairs\",\"x\":0,\"z\":3,\"w\":2,\"d\":5,\"h\":3,\"up\":\"north\"}}, \
+{\"op\":\"add\",\"piece\":{\"kind\":\"marker\",\"marker\":\"start\",\"x\":-3,\"y\":0,\"z\":0,\"facing\":90}}, \
+{\"op\":\"set\",\"name\":\"hall\",\"fields\":{\"w\":12}}, {\"op\":\"move\",\"names\":[\"hall\"],\"by\":[2,0,0]}, \
+{\"op\":\"delete\",\"names\":[\"crate_1\"]}, {\"op\":\"rename\",\"name\":\"a\",\"to\":\"b\"}, \
+{\"op\":\"duplicate\",\"names\":[\"hall\"],\"by\":[12,0,0]}, {\"op\":\"player\",\"preset\":\"platformer\",\"fields\":{\"jump\":2}}. \
+Roles: solid, floor, wall, cover, climb, danger, blocker, deco. Sides and up: north (-z), south (+z), east (+x), west (-x). \
+Marker types: start, goal, checkpoint, enemy, pickup, camera. Call blockout_schema for every field.";
+    json!([
+        {
+            "name": "blockout_new",
+            "description": "Make a new, empty level file.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file_prop(),
+                "preset": { "type": "string", "enum": ["fps", "third_person", "platformer"], "description": "Player sizes. Default fps." },
+                "name": { "type": "string", "description": "Level title." },
+                "force": { "type": "boolean", "description": "Replace an existing file." }
+            }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_edit",
+            "description": "Change a level with a list of edit commands. Returns the names of created pieces and any new or fixed problems.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file_prop(),
+                "commands": { "type": "array", "items": { "type": "object" }, "description": commands_doc },
+                "dry_run": { "type": "boolean", "description": "Check the result without saving." }
+            }, "required": ["file", "commands"] }
+        },
+        {
+            "name": "blockout_describe",
+            "description": "A text summary of a level: rooms with sizes, doors and what they connect, other pieces, markers, notes and the check results.",
+            "inputSchema": { "type": "object", "properties": { "file": file_prop() }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_check",
+            "description": "Run the checks: can the player reach the goal and every checkpoint and pickup, gaps too wide to jump, doors too narrow, slopes too steep, floating or overlapping pieces, falls out of the level. Problems are numbered as in the rendered plan.",
+            "inputSchema": { "type": "object", "properties": { "file": file_prop() }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_render",
+            "description": "Draw the level as an image. View plan (top-down, labelled, with reach in green and red, the route in blue and numbered problems; needs no GPU), top, iso (3D overview), eye:<marker> (what the player sees from a marker) or camera:<marker>.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file_prop(),
+                "view": { "type": "string", "description": "plan (default), top, iso, eye:<marker name>, camera:<marker name>" },
+                "width": { "type": "integer" }, "height": { "type": "integer" },
+                "cut": { "type": "number", "description": "Plan view: only shapes whose bottom is below this height (one storey)." },
+                "labels": { "type": "boolean", "description": "Write piece names (default true)." },
+                "checks": { "type": "boolean", "description": "Draw the check results (default true)." },
+                "highlight": { "type": "array", "items": { "type": "string" }, "description": "Pieces to outline." },
+                "out": { "type": "string", "description": "Also save the PNG here." }
+            }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_diff",
+            "description": "Draw what changed in a level: added pieces in green, removed in red, changed in amber. Compares with \"old\" (another level file) or with the file as it was when this session first touched it.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file_prop(),
+                "old": { "type": "string", "description": "An earlier version of the level file." }
+            }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_play",
+            "description": "Run a headless player through the level with real movement physics, along the checks' route from start to goal (or the given points). Reports whether it got through, where it got stuck or fell, and the time.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file_prop(),
+                "route": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Points [x, y, z] to go through. Default: the route from the checks." },
+                "walk": { "type": "boolean", "description": "Walk instead of run." }
+            }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_export",
+            "description": "Export the level as glTF binary (.glb) for Unreal, Unity, Godot or Blender. Pieces become named meshes; markers become named empty objects.",
+            "inputSchema": { "type": "object", "properties": {
+                "file": file_prop(),
+                "out": { "type": "string", "description": "Path of the .glb to write." }
+            }, "required": ["file", "out"] }
+        },
+        {
+            "name": "blockout_schema",
+            "description": "The JSON Schema of the level file and of the edit commands: every piece kind and field with its default.",
+            "inputSchema": { "type": "object", "properties": {} }
+        }
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_server_answers_initialize_and_lists_its_tools() {
+        let mut s = Server::default();
+        let r = s
+            .handle(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}))
+            .unwrap();
+        assert_eq!(r["result"]["serverInfo"]["name"], "blockout");
+        assert!(
+            s.handle(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
+                .is_none()
+        );
+        let r = s
+            .handle(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}))
+            .unwrap();
+        assert!(r["result"]["tools"].as_array().unwrap().len() >= 8);
+    }
+
+    #[test]
+    fn an_agent_can_build_a_level_and_see_its_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("t.blockout.json");
+        let f = file.to_str().unwrap();
+        let mut s = Server::default();
+        let call = |s: &mut Server, name: &str, args: Value| {
+            s.handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":args}}))
+                .unwrap()["result"]
+                .clone()
+        };
+        let r = call(&mut s, "blockout_new", json!({"file": f}));
+        assert_eq!(r["isError"], false, "{r}");
+        let r = call(
+            &mut s,
+            "blockout_edit",
+            json!({"file": f, "commands": [
+                {"op":"add","piece":{"kind":"room","name":"hall"}},
+                {"op":"add","piece":{"kind":"marker","marker":"start","name":"start"}}
+            ]}),
+        );
+        assert_eq!(r["isError"], false, "{r}");
+        let r = call(&mut s, "blockout_render", json!({"file": f}));
+        assert_eq!(r["content"][0]["type"], "image", "{r}");
+        let r = call(&mut s, "blockout_diff", json!({"file": f}));
+        assert_eq!(r["isError"], false, "{r}");
+        let r = call(
+            &mut s,
+            "blockout_edit",
+            json!({"file": f, "commands": [{"op":"set","name":"nope","fields":{}}]}),
+        );
+        assert_eq!(r["isError"], true);
+    }
+}

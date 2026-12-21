@@ -1,1 +1,250 @@
-fn main() {}
+//! blockout-cli: Blockout from the command line, and its MCP server for AI
+//! agents. Every command works on a `.blockout.json` level file; edits go
+//! through the same command list as the app, so an open Blockout window
+//! reloads the file and shows the change.
+
+mod mcp;
+mod ops;
+mod play;
+mod views;
+
+use std::collections::HashMap;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use anyhow::{Context as _, Result, bail};
+use blockout_core::level::{Level, Preset};
+
+const USAGE: &str = "Usage: blockout-cli <command> [options]
+
+Commands:
+  new <file> [--preset fps|third_person|platformer] [--name <title>] [--force]
+      Make an empty level.
+  edit <file> [<commands.json> | -] [--cmd '<json>'] [--dry-run]
+      Apply edits (one command or a list) as one change. Prints what changed
+      and any new problems, as JSON.
+  describe <file>
+      A short text summary: rooms, connections, pieces, markers, checks.
+  check <file> [--json]
+      Run the checks. Exit code 1 when there are errors.
+  render <file> --out <png> [--view plan|top|iso|eye:<marker>|camera:<marker>]
+         [--size <w>x<h>] [--cut <height>] [--no-labels] [--no-checks]
+         [--highlight <name,name>]
+      Draw the level. The plan view needs no graphics card.
+  diff <old> <new> --out <png>
+      Draw what changed: added green, removed red, changed amber.
+  play <file> [--route <points.json>] [--out <png>] [--walk]
+      Run a headless player along the route from the checks (or the given
+      points, [[x,y,z],...]). Prints where it got to, as JSON.
+  export <file> --out <glb>
+      Export for game engines and Blender (glTF binary).
+  schema
+      The JSON Schema of the level file and of edit commands.
+  mcp
+      Run as an MCP server on stdin and stdout, for AI agents.
+
+  -V, --version   print the version
+  -h, --help      print this help
+
+Level files: axes x east, y up, z south; metres. See `schema`.";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("blockout-cli: {err:#}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Parsed options: positional arguments and `--flag [value]`.
+struct Args {
+    pos: Vec<String>,
+    flags: HashMap<String, Option<String>>,
+}
+
+/// Flags that take no value.
+const SWITCHES: &[&str] = &[
+    "force",
+    "json",
+    "dry-run",
+    "no-labels",
+    "no-checks",
+    "walk",
+    "help",
+];
+
+impl Args {
+    fn parse(args: &[String]) -> Self {
+        let mut pos = Vec::new();
+        let mut flags = HashMap::new();
+        let mut i = 0;
+        while i < args.len() {
+            let a = &args[i];
+            if let Some(name) = a.strip_prefix("--") {
+                if let Some((k, v)) = name.split_once('=') {
+                    flags.insert(k.to_string(), Some(v.to_string()));
+                } else if SWITCHES.contains(&name) || i + 1 >= args.len() {
+                    flags.insert(name.to_string(), None);
+                } else {
+                    flags.insert(name.to_string(), Some(args[i + 1].clone()));
+                    i += 1;
+                }
+            } else {
+                pos.push(a.clone());
+            }
+            i += 1;
+        }
+        Self { pos, flags }
+    }
+
+    fn has(&self, k: &str) -> bool {
+        self.flags.contains_key(k)
+    }
+
+    fn get(&self, k: &str) -> Option<&str> {
+        self.flags.get(k).and_then(|v| v.as_deref())
+    }
+
+    fn file(&self, i: usize, what: &str) -> Result<PathBuf> {
+        self.pos
+            .get(i)
+            .map(PathBuf::from)
+            .with_context(|| format!("missing {what}"))
+    }
+
+    fn out(&self) -> Result<PathBuf> {
+        self.get("out")
+            .map(PathBuf::from)
+            .context("missing --out <file>")
+    }
+}
+
+fn run(args: &[String]) -> Result<ExitCode> {
+    let Some(cmd) = args.first() else {
+        println!("{USAGE}");
+        return Ok(ExitCode::from(2));
+    };
+    let a = Args::parse(&args[1..]);
+    match cmd.as_str() {
+        "-V" | "--version" => println!("blockout-cli {}", env!("CARGO_PKG_VERSION")),
+        "-h" | "--help" | "help" => println!("{USAGE}"),
+        "new" => {
+            let preset = match a.get("preset") {
+                Some(p) => Preset::parse(p).with_context(|| format!("unknown preset {p:?}"))?,
+                None => Preset::Fps,
+            };
+            let msg = ops::new_level(
+                &a.file(0, "<file>")?,
+                preset,
+                a.get("name").unwrap_or(""),
+                a.has("force"),
+            )?;
+            println!("{msg}");
+        }
+        "edit" => {
+            let file = a.file(0, "<file>")?;
+            let text = if let Some(c) = a.get("cmd") {
+                c.to_string()
+            } else {
+                match a.pos.get(1).map(String::as_str) {
+                    None | Some("-") => {
+                        let mut s = String::new();
+                        std::io::stdin().read_to_string(&mut s)?;
+                        s
+                    }
+                    Some(p) => std::fs::read_to_string(p).with_context(|| p.to_string())?,
+                }
+            };
+            let commands = ops::parse_commands(&text)?;
+            let out = ops::edit(&file, &commands, a.has("dry-run"))?;
+            println!("{}", serde_json::to_string_pretty(&out)?);
+        }
+        "describe" => print!("{}", ops::describe_file(&a.file(0, "<file>")?)?),
+        "check" => {
+            let (_, report) = ops::check_file(&a.file(0, "<file>")?)?;
+            if a.has("json") {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                print!("{}", ops::report_text(&report));
+            }
+            if report.errors() > 0 {
+                return Ok(ExitCode::from(1));
+            }
+        }
+        "render" => {
+            let level = Level::load(&a.file(0, "<file>")?)?;
+            let png = ops::render(&level, &render_args(&a)?)?;
+            let out = a.out()?;
+            write(&out, &png)?;
+            println!("Wrote {}.", out.display());
+        }
+        "diff" => {
+            let old = Level::load(&a.file(0, "<old>")?)?;
+            let new = Level::load(&a.file(1, "<new>")?)?;
+            let png = ops::diff(&old, &new, &render_args(&a)?)?;
+            let out = a.out()?;
+            write(&out, &png)?;
+            println!("Wrote {}.", out.display());
+        }
+        "play" => {
+            let level = Level::load(&a.file(0, "<file>")?)?;
+            let route =
+                match a.get("route") {
+                    Some(p) => {
+                        let text = std::fs::read_to_string(p).with_context(|| p.to_string())?;
+                        Some(serde_json::from_str::<Vec<[f32; 3]>>(&text).context(
+                            "the route file should be a list of points: [[x, y, z], ...]",
+                        )?)
+                    }
+                    None => None,
+                };
+            let result = play::play(&level, route, !a.has("walk"))?;
+            if let Some(out) = a.get("out") {
+                let png = play::trail_png(&level, &result)?;
+                write(Path::new(out), &png)?;
+            }
+            println!("{}", serde_json::to_string_pretty(&result)?);
+        }
+        "export" => println!("{}", ops::export(&a.file(0, "<file>")?, &a.out()?)?),
+        "schema" => println!("{}", ops::schema()),
+        "mcp" => mcp::serve()?,
+        other => bail!("unknown command {other:?}\n\n{USAGE}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn render_args(a: &Args) -> Result<ops::RenderArgs> {
+    let mut r = ops::RenderArgs::default();
+    if let Some(v) = a.get("view") {
+        r.view = v.to_string();
+    }
+    if let Some(s) = a.get("size") {
+        let (w, h) = s
+            .split_once('x')
+            .with_context(|| format!("--size wants <width>x<height>, not {s:?}"))?;
+        r.width = w.parse()?;
+        r.height = h.parse()?;
+    }
+    if let Some(c) = a.get("cut") {
+        r.cut = Some(c.parse().context("--cut wants a height in metres")?);
+    }
+    r.labels = !a.has("no-labels");
+    r.checks = !a.has("no-checks");
+    if let Some(h) = a.get("highlight") {
+        r.highlight = h.split(',').map(|s| s.trim().to_string()).collect();
+    }
+    Ok(r)
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(path, bytes).with_context(|| format!("{}", path.display()))
+}
