@@ -978,7 +978,8 @@ fn reach(level: &Level, built: &Built, report: &mut Report) {
                 Severity::Warning,
                 "fall",
                 format!(
-                    "The player can fall off {name} with nothing below ({count} places along its edge)."
+                    "The player can fall off {name} with nothing below ({count} {} along its edge).",
+                    if count == 1 { "place" } else { "places" }
                 ),
                 Some(at),
                 &[name],
