@@ -1,0 +1,251 @@
+//! A short text summary of a level, for people and AI agents: rooms with
+//! their sizes, what connects to what, the other pieces and the markers.
+
+use std::fmt::Write as _;
+
+use crate::check::Report;
+use crate::level::{Dir, Level, Piece, Room};
+
+/// The level in a few lines of plain text. With `report`, the check results
+/// are added at the end.
+pub fn describe(level: &Level, report: Option<&Report>) -> String {
+    let mut s = String::new();
+    let title = if level.name.is_empty() {
+        "Untitled level"
+    } else {
+        &level.name
+    };
+    let p = &level.player;
+    let _ = writeln!(s, "{title}");
+    let _ = writeln!(
+        s,
+        "Player: {:.2} m tall, {:.2} m wide, walks {:.1} m/s, runs {:.1} m/s, jumps {:.2} m up and {:.1} m across, steps {:.2} m, slopes up to {:.0}°.",
+        p.height,
+        p.radius * 2.0,
+        p.walk,
+        p.run,
+        p.jump,
+        p.jump_distance(),
+        p.step,
+        p.slope
+    );
+    let _ = writeln!(s, "Grid: {} m. Axes: x east, y up, z south.", level.grid);
+
+    let rooms: Vec<&Room> = level
+        .pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Room(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    if !rooms.is_empty() {
+        let _ = writeln!(s, "\nRooms:");
+        for r in &rooms {
+            let mut extras = Vec::new();
+            if !r.walls {
+                extras.push("no walls");
+            }
+            if !r.floor {
+                extras.push("no floor");
+            }
+            if r.ceiling {
+                extras.push("ceiling");
+            }
+            let extras = if extras.is_empty() {
+                String::new()
+            } else {
+                format!(", {}", extras.join(", "))
+            };
+            let _ = writeln!(
+                s,
+                "- {}: {} x {} m, floor at y {}, walls {} m high, centre ({}, {}){extras}",
+                r.name, r.w, r.d, r.y, r.h, r.x, r.z
+            );
+            for p in &level.pieces {
+                if let Piece::Opening(o) = p
+                    && o.room == r.name
+                {
+                    let kind = if o.sill > p_step(level) {
+                        "window"
+                    } else {
+                        "door"
+                    };
+                    let to = neighbour(&rooms, r, o.side, o.offset)
+                        .map(|n| format!(" to {n}"))
+                        .unwrap_or_else(|| " to outside".into());
+                    let _ = writeln!(
+                        s,
+                        "  - {kind} {} on the {} wall{to}: {} m wide, {} m high, offset {}{}",
+                        o.name,
+                        o.side.name(),
+                        o.width,
+                        o.height,
+                        o.offset,
+                        if o.sill > 0.0 {
+                            format!(", sill {} m", o.sill)
+                        } else {
+                            String::new()
+                        }
+                    );
+                }
+            }
+        }
+    }
+
+    let others: Vec<&Piece> = level
+        .pieces
+        .iter()
+        .filter(|p| {
+            matches!(
+                p,
+                Piece::Block(_)
+                    | Piece::Ramp(_)
+                    | Piece::Stairs(_)
+                    | Piece::Pillar(_)
+                    | Piece::Cut(_)
+            )
+        })
+        .collect();
+    if !others.is_empty() {
+        let _ = writeln!(s, "\nOther pieces:");
+        for p in others {
+            let line = match p {
+                Piece::Block(b) => format!(
+                    "- block {} ({}): {} x {} x {} m (w x h x d) at ({}, {}, {})",
+                    b.name,
+                    b.role.name(),
+                    b.w,
+                    b.h,
+                    b.d,
+                    b.x,
+                    b.y,
+                    b.z
+                ),
+                Piece::Ramp(b) => format!(
+                    "- ramp {}: {} x {} m, rising {} m toward {}, at ({}, {}, {})",
+                    b.name,
+                    b.w,
+                    b.d,
+                    b.h,
+                    b.up.name(),
+                    b.x,
+                    b.y,
+                    b.z
+                ),
+                Piece::Stairs(b) => format!(
+                    "- stairs {}: {} x {} m, climbing {} m toward {} in {} steps, at ({}, {}, {})",
+                    b.name,
+                    b.w,
+                    b.d,
+                    b.h,
+                    b.up.name(),
+                    b.step_count(),
+                    b.x,
+                    b.y,
+                    b.z
+                ),
+                Piece::Pillar(b) => format!(
+                    "- pillar {} ({}): radius {} m, {} m high, at ({}, {}, {})",
+                    b.name,
+                    b.role.name(),
+                    b.radius,
+                    b.h,
+                    b.x,
+                    b.y,
+                    b.z
+                ),
+                Piece::Cut(b) => format!(
+                    "- cut {}: {} x {} x {} m hole at ({}, {}, {})",
+                    b.name, b.w, b.h, b.d, b.x, b.y, b.z
+                ),
+                _ => continue,
+            };
+            let _ = writeln!(s, "{line}");
+        }
+    }
+
+    let markers: Vec<_> = level.markers().collect();
+    if !markers.is_empty() {
+        let _ = writeln!(s, "\nMarkers:");
+        for m in markers {
+            let _ = writeln!(
+                s,
+                "- {} {} at ({}, {}, {}), facing {}°",
+                m.marker.name(),
+                m.name,
+                m.x,
+                m.y,
+                m.z,
+                m.facing
+            );
+        }
+    }
+    let notes: Vec<_> = level
+        .pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Note(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    if !notes.is_empty() {
+        let _ = writeln!(s, "\nNotes:");
+        for n in notes {
+            let by = if n.author.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", n.author)
+            };
+            let _ = writeln!(
+                s,
+                "- {}{by} at ({}, {}, {}): {}",
+                n.name, n.x, n.y, n.z, n.text
+            );
+        }
+    }
+
+    if let Some(r) = report {
+        let _ = writeln!(
+            s,
+            "\nChecks: {} errors, {} warnings. The player can reach {:.0}% of the places to stand.",
+            r.errors(),
+            r.warnings(),
+            r.stats.reachable * 100.0
+        );
+        if let Some(route) = &r.route {
+            let _ = writeln!(
+                s,
+                "Route from start to goal: {:.1} m, about {:.1} s, {} jumps.",
+                route.length, route.seconds, route.jumps
+            );
+        }
+        for p in &r.problems {
+            let _ = writeln!(s, "- {:?}: {}", p.severity, p.message);
+        }
+    }
+    s
+}
+
+fn p_step(level: &Level) -> f32 {
+    level.player.step
+}
+
+/// The room on the other side of a room's wall at `offset`, if any.
+fn neighbour<'a>(rooms: &[&'a Room], r: &Room, side: Dir, offset: f32) -> Option<&'a str> {
+    let (x, z) = match side {
+        Dir::North => (r.x + offset, r.z - r.d / 2.0 - 0.3),
+        Dir::South => (r.x + offset, r.z + r.d / 2.0 + 0.3),
+        Dir::West => (r.x - r.w / 2.0 - 0.3, r.z + offset),
+        Dir::East => (r.x + r.w / 2.0 + 0.3, r.z + offset),
+    };
+    rooms
+        .iter()
+        .find(|o| {
+            o.name != r.name
+                && (x - o.x).abs() <= o.w / 2.0
+                && (z - o.z).abs() <= o.d / 2.0
+                && (o.y - r.y).abs() < r.h
+        })
+        .map(|o| o.name.as_str())
+}

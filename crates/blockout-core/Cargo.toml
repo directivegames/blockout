@@ -1,0 +1,22 @@
+[package]
+name = "blockout-core"
+description = "Blockout's levels, edits, shapes, checks and images, with no window or GPU."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+dirs.workspace = true
+glam.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# The plan image: 2D drawing and text, on the CPU.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd", "png-format"] }
+ab_glyph = { version = "0.2.33", default-features = false, features = ["std"] }
+epaint_default_fonts = "0.37"
+
+[dev-dependencies]
+tempfile.workspace = true
