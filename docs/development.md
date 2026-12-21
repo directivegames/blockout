@@ -2,17 +2,26 @@
 
 ## Layout
 
-- `crates/blockout-core`: logic and storage, no UI.
+- `crates/blockout-core`: the level file, edits and undo, shapes, checks, descriptions, the top-view picture and the glTF export. No UI, no GPU.
+- `crates/blockout-render`: draws levels with wgpu, in the window or into an image.
+- `crates/blockout-sim`: player movement (Rapier) and the headless player.
+- `crates/blockout-cli`: the command line and the MCP server for AI agents.
 - `app-spec.rs`: the names the updater and the packager share (`dg-update` and `dg-dist` from [dg-app-kit](https://github.com/directivegames/dg-app-kit)).
-- `crates/blockout`: the GPUI app.
+- `crates/blockout`: the app (egui, winit and wgpu, as in model-viewer).
 - `xtask`: `cargo xtask dist`, the installers (`dg-dist`).
 - `platform/windows`, `platform/macos`: installer script, app bundle, and the `README.txt` that ships with each.
 
 ## Run
 
 ```powershell
-cargo run -p blockout
+cargo run -p blockout -- examples/demo.blockout.json
 ```
+
+```powershell
+cargo run -p blockout-cli -- check examples/demo.blockout.json
+```
+
+`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play]` draws the window into an image without opening it, for scripts and agents. The 3D views fall back to a software GPU when there is no graphics card.
 
 Needs a stable Rust toolchain (edition 2024). On Windows, the MSVC build tools; on macOS, the Xcode command line tools.
 
@@ -81,7 +90,7 @@ To change a published release's notes: `gh release edit v<version> --notes-file 
 
 ## Updates
 
-A build from `cargo xtask dist` asks GitHub for the latest release when it starts, every 6 hours, and when you click **Check for updates** in the status bar or Blockout > Check for Updates… on macOS (`dg-ui`'s `UpdateStatus` with `dg-update`; `recheck` in `app-spec.rs` changes the interval). A newer one shows in the status bar: **Update** downloads the installer for this platform and checks it against the release's `SHA256SUMS.txt`, then **Restart to update** checks it again and installs it. On Windows the downloaded setup runs silently in the same mode (just me or all users) and starts the app again; on macOS the app bundle is swapped for the one on the disk image. Only installed copies update themselves; others link to the release page. `blockout --update` does the same from the command line.
+The window does not offer updates yet (the prototype has no update line in its status bar). `blockout --update` downloads the installer for this platform from the latest GitHub release, checks it against the release's `SHA256SUMS.txt` and installs it. On Windows the setup runs silently in the same mode (just me or all users); on macOS the app bundle is swapped for the one on the disk image. Only installed copies update themselves.
 
 The check calls the GitHub API without a token, so it only finds releases of a **public** repository.
 

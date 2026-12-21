@@ -19,9 +19,9 @@ fn main() -> ExitCode {
         title: "Blockout",
         root,
         // The workspace crates that make the shipped files.
-        packages: &["blockout"],
+        packages: &["blockout", "blockout-cli"],
         // The files staged on Windows (and signed with $BLOCKOUT_SIGN).
-        windows: &["blockout.exe"],
+        windows: &["blockout.exe", "blockout-cli.exe"],
         // Linux packaging: see references/linux-and-web.md in the skill.
         linux: &[],
         linux_files: &[],

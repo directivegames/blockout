@@ -1,19 +1,28 @@
 # AGENTS.md
 
-Notes for coding agents working on blockout. Humans: start with [README.md](README.md) (users) and [docs/development.md](docs/development.md) (developers).
+Notes for coding agents working on Blockout. Humans: start with [README.md](README.md) (users) and [docs/development.md](docs/development.md) (developers). The design and the reasons behind it are in [docs/plan.md](docs/plan.md).
 
-blockout is a desktop app in Rust with GPUI and GPUI Kit. It ships for Windows (x64) and macOS (Apple silicon only). The main platform for development is Windows.
+Blockout is a level blockout and playtest tool in Rust: an editor window (egui, winit and wgpu), a command line and an MCP server for AI agents, all sharing one core. It ships for Windows (x64) and macOS (Apple silicon only). The main platform for development is Windows.
 
 ## Where things are
 
-- `crates/blockout-core`: what the app does, with no UI code and no GPUI dependency: models, storage (`settings`), OS calls behind functions. Logic that can be tested belongs here.
-- `app-spec.rs`: the app as the updater and the packager know it (name, env-var prefix, bundle, Inno Setup AppId). Updating and packaging are done by `dg-update` and `dg-dist` from [dg-app-kit](https://github.com/directivegames/dg-app-kit), shared with grit, periscope, model-viewer and winnow: fix bugs there, not here.
-- `crates/blockout`: the GPUI app. `main.rs` (command line, window, the macOS menu), `app.rs` (the main view and status bar). The status bar, the colour themes, the theme button with its list (and the saved pick, `theme.json` in the data folder), the UI size (Ctrl or Cmd with plus, minus and zero, kept in `zoom.json`), the window's place (kept in `window.json`) and the update offer are `dg-ui`'s, the same in every app: change them in dg-app-kit, not here. Write the app's own fixed sizes (row heights, column widths) as `dg_ui::zoom::upx(n)`, not `px(n)`, so they follow the UI size. Put the app's own status items in the bar with `StatusBar::child`, between the update offer at the left and the theme button at the right.
-- `xtask`: `cargo xtask dist` builds the installer for this platform in `target/dist` (one `dg_dist::main` call).
-- `platform/windows`: the Inno Setup script. `platform/macos`: the app bundle (`bundle.sh`, `Info.plist`). Each has the `README.txt` that goes with the installer.
-- `.github/workflows`: `ci.yml` (format, clippy, tests on Windows and macOS) and `release.yml` (build and smoke-test both installers; publish them for a `v*` tag).
-- [CHANGELOG.md](CHANGELOG.md): one section per release, which becomes the release notes.
-- [docs/development.md](docs/development.md): building, testing, environment variables, installers, releases and updates.
+- `crates/blockout-core`: no UI and no GPU.
+  - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
+  - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
+  - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out.
+  - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
+  - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
+- `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one.
+- `crates/blockout-sim`: player movement with Rapier (`Sim`), and the headless player that runs a route (`play_route`).
+- `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
+- `crates/blockout`: the app.
+  - `editor.rs`: the open level, selection, undo, saving, reloading when the file changes on disk.
+  - `ui.rs`: the panels and keys. `plan_view.rs`: the top view and its tools. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode.
+  - `frame.rs`: one frame (egui, then the 3D view under it). `app.rs`: the window. `tests.rs`: the app driven by made-up mouse and keys.
+- `app-spec.rs`: the app as the updater and the packager know it (`dg-update` and `dg-dist` from [dg-app-kit](https://github.com/directivegames/dg-app-kit)).
+- `xtask`: `cargo xtask dist` builds the installer for this platform in `target/dist`.
+- `platform/windows`, `platform/macos`: installer script, app bundle, and the `README.txt` that ships with each.
+- `examples/demo.blockout.json`: a small level with rooms, doors, stairs, a jump and every marker type.
 
 ## Commands
 
@@ -31,39 +40,36 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
-`cargo run -p blockout` starts the app. Set `BLOCKOUT_HOME` to a temp folder so testing does not change the user's own settings.
+To see the app without a person at the screen, draw it into an image:
+
+```powershell
+cargo run -p blockout -- examples/demo.blockout.json --screenshot target/shot.png
+```
+
+`--layout split|3d|plan`, `--select <piece>` and `--play` change what it shows.
 
 ## Rules
 
-- **The UI thread never waits.** Disk, network and process work runs in `cx.background_spawn` (or a thread of its own that sends results over a channel). Results come back through `cx.spawn` and `this.update`. Keep the returned `Task` in a field when dropping it should cancel the work.
-- **Long lists draw only the rows on screen** (`uniform_list` and similar). Never build one element per item of a list that can grow.
-- **Platform code sits behind a function or trait** in `blockout-core`, with one module per OS (`#[cfg(windows)]`, `#[cfg(target_os = "macos")]`). Code above it does not use `cfg`.
-- **Errors:** `anyhow` with `.with_context` saying what failed and naming the path. Show `format!("{err:#}")` to the user.
-- **Views talk through events.** A view emits an event and its parent subscribes; views do not reach into each other.
-- **Keys:** a view that handles text input must not stop the propagation of keys that type text: on Windows a stopped key never becomes a character.
-- **Release builds use the Windows GUI subsystem:** stdout and stderr show only when redirected or after `attach_console`. Never show a blocking dialog in a command-line mode.
-- **Keep the dependency list small;** every crate is compiled into the shipped binary. Prefer `default-features = false` and enable only what is used. Shared versions go in `[workspace.dependencies]`.
-- **Updates install code from GitHub.** Keep the checks: only installed copies update, and every download must match the release's `SHA256SUMS.txt`. Do not change `app-spec.rs`, the release asset names, the app bundle, or the setup's command line or AppId: installed copies look for them (the contract is in docs/development.md and the dg-app-kit README). Only `cargo xtask dist` builds look for updates (it sets `BLOCKOUT_DIST`); `BLOCKOUT_CHECK_UPDATES=1` makes another build check, and `BLOCKOUT_FAKE_VERSION=0.0.1` pretends to be older. Never run `--update` on a copy you need.
-- **Releases:** set `version` in `Cargo.toml`, add its section to `CHANGELOG.md`, and push a `v` tag after CI passes. Ask the user before tagging.
+- **Every change to a level is a `Command`.** Do not change `Level` fields directly from the app or the CLI; add a command if one is missing, so undo, the CLI and the MCP server get it too.
+- **The core stays free of UI and GPU.** Anything that can be tested without a window goes in `blockout-core`, with tests.
+- **Axes:** metres, Y up, north is -Z, east is +X. Pieces sit on their footprint centre (x, z) and their bottom (y). Yaw is degrees (radians in code) clockwise from north.
+- **Errors:** `anyhow` with `.with_context` saying what failed. Show `format!("{err:#}")`.
+- **Messages for people and agents** (problems, `describe`, command output) say what is wrong and what would fix it, with numbers and piece names.
+- **Release builds use the Windows GUI subsystem:** stdout shows only when redirected or after `attach_console`.
+- **Keep the dependency list small.** Shared versions go in `[workspace.dependencies]`.
+- **Updates install code from GitHub.** Do not change `app-spec.rs`, the release asset names, the app bundle, or the setup's command line or AppId.
 
 ## Tests
 
-- Tests live next to the code in `#[cfg(test)] mod tests`, mostly in `blockout-core`.
-- Tests that touch files make a `tempfile` folder; never the user's own files.
-- Name tests after the behaviour they check, as a sentence: `saved_settings_load_back_the_same`.
+- Tests live next to the code in `#[cfg(test)] mod tests`.
+- Tests that need a GPU skip themselves when none opens. The app's tests take turns on the GPU (`GPU_TURN`): some drivers crash when devices open at the same time.
+- Tests that touch files make a `tempfile` folder.
+- Name tests as sentences: `dragging_a_piece_moves_it_on_the_grid_as_one_undo_step`.
 
 ## Writing style
 
 Code comments, docs, UI text and commit messages use short, plain sentences.
 
-- Doc comments say what a thing is for and why, not how the code works line by line.
-- Commit messages: one summary line in sentence case with no prefix or trailing period, saying what changed for the user.
-
 ## Keep the docs current
 
-When a change adds or changes a feature, update in the same change:
-
-- `README.md`, if users would notice. It is written for people who use blockout, not people who build it.
-- `platform/*/README.txt`, if the install or first steps change.
-- `docs/development.md`, for build, test, packaging or release changes.
-- `CHANGELOG.md`: add a line under `## Unreleased`. Each release turns it into a `## <version> (<date>)` section; the release workflow fails without it.
+When a change adds or changes a feature, update in the same change: `README.md` if users would notice, `docs/development.md` for build or test changes, and a line under `## Unreleased` in `CHANGELOG.md`.

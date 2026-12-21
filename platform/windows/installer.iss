@@ -73,6 +73,7 @@ Name: desktopicon; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
 Source: "{#Source}\{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Source}\blockout-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Source}\README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
