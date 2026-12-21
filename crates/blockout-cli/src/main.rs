@@ -208,7 +208,7 @@ fn run(args: &[String]) -> Result<ExitCode> {
                 let png = play::trail_png(&level, &result)?;
                 write(Path::new(out), &png)?;
             }
-            println!("{}", serde_json::to_string_pretty(&result)?);
+            println!("{}", play::summary(&result));
             if failed {
                 return Ok(ExitCode::from(1));
             }

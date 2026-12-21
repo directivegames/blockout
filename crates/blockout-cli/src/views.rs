@@ -2,8 +2,8 @@
 //! graphics card): top, iso, a player's eye at a marker, a camera marker.
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use blockout_core::level::{Level, MarkerType};
 use blockout_core::Report;
+use blockout_core::level::{Level, MarkerType};
 use blockout_render::{Camera, View, render_image};
 use glam::Vec3;
 
@@ -59,7 +59,9 @@ pub fn parse_view(level: &Level, view: &str) -> Result<View> {
                 ortho: None,
             })
         }
-        _ => bail!("unknown view {view:?}: use plan, top, iso, eye, eye:<marker> or camera:<marker>"),
+        _ => {
+            bail!("unknown view {view:?}: use plan, top, iso, eye, eye:<marker> or camera:<marker>")
+        }
     })
 }
 

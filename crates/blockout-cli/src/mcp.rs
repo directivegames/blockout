@@ -208,7 +208,7 @@ impl Server {
                     crate::play::play(&level, route, !args["walk"].as_bool().unwrap_or(false))?;
                 let mut out = vec![json!({
                     "type": "text",
-                    "text": serde_json::to_string_pretty(&result)?,
+                    "text": crate::play::summary(&result).to_string(),
                 })];
                 if let Ok(png) = crate::play::trail_png(&level, &result) {
                     out.push(image(&png));

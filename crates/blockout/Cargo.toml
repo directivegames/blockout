@@ -1,9 +1,30 @@
 [package]
 name = "blockout"
+description = "Blockout: build game levels from simple shapes and test them by playing them."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 blockout-core.workspace = true
+blockout-render.workspace = true
+blockout-sim.workspace = true
+dg-update.workspace = true
+egui.workspace = true
+egui-wgpu.workspace = true
+egui-winit.workspace = true
+glam.workspace = true
+image.workspace = true
+pollster.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -10,7 +10,7 @@
 
 mod camera;
 pub mod gpu;
-mod readback;
+pub mod readback;
 mod renderer;
 pub mod scene;
 
