@@ -203,11 +203,15 @@ fn run(args: &[String]) -> Result<ExitCode> {
                     None => None,
                 };
             let result = play::play(&level, route, !a.has("walk"))?;
+            let failed = !result.complete;
             if let Some(out) = a.get("out") {
                 let png = play::trail_png(&level, &result)?;
                 write(Path::new(out), &png)?;
             }
             println!("{}", serde_json::to_string_pretty(&result)?);
+            if failed {
+                return Ok(ExitCode::from(1));
+            }
         }
         "export" => println!("{}", ops::export(&a.file(0, "<file>")?, &a.out()?)?),
         "schema" => println!("{}", ops::schema()),

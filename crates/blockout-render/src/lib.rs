@@ -1,1 +1,365 @@
-//! placeholder
+//! Draws Blockout levels with wgpu: into the app's window (the app draws
+//! its panels on top in the same frame) or into an image without a window.
+//!
+//! - [`gpu`]: opening the GPU, with or without a window.
+//! - [`Camera`]: where the view is and how it looks.
+//! - [`Renderer`]: pipelines and buffers; [`Renderer::set_scene`] when the
+//!   level changes, [`Renderer::render`] every frame.
+//! - [`render_image`]: one picture of a level, for the command line and
+//!   agents.
+
+mod camera;
+pub mod gpu;
+mod readback;
+mod renderer;
+pub mod scene;
+
+pub use camera::Camera;
+pub use renderer::{BACKGROUND, Renderer, SAMPLE_COUNT};
+
+use blockout_core::check::Report;
+use blockout_core::geom::{Aabb, Built, build};
+use blockout_core::level::Level;
+use glam::Vec3;
+
+/// A line to draw over the level: a route, a play trail, a problem marker.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    pub a: Vec3,
+    pub b: Vec3,
+    /// sRGB colour and opacity.
+    pub color: [f32; 4],
+    /// 0: a thin line. More: a flat strip this many metres wide, drawn on
+    /// top.
+    pub width: f32,
+}
+
+/// A place to stand from the reach check: where, and whether the player
+/// can reach it ([`Report::cells`]).
+pub type Cell = ([f32; 3], bool);
+
+/// What to draw.
+pub struct SceneInput<'a> {
+    pub level: &'a Level,
+    pub built: &'a Built,
+    /// Indices of pieces drawn highlighted, with an outline.
+    pub selected: &'a [usize],
+    /// Leave ceilings out (for views from above).
+    pub hide_ceilings: bool,
+    /// Extra lines: routes, trails, problem markers.
+    pub lines: &'a [Line],
+    /// Places to stand from the reach check ([`Report::cells`]) and the
+    /// cell size: reachable ones tinted green, the others red.
+    pub cells: Option<(&'a [Cell], f32)>,
+    /// Draw markers and notes.
+    pub show_markers: bool,
+}
+
+/// Which way an image looks at the level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum View {
+    /// An angled overview from the south-west.
+    Iso,
+    /// Straight down, flat, north up.
+    Top,
+    /// What a player standing at `pos` (feet) sees, looking `yaw_deg`
+    /// clockwise from north and `pitch_deg` up.
+    Eye {
+        pos: Vec3,
+        yaw_deg: f32,
+        pitch_deg: f32,
+    },
+    Camera(Camera),
+}
+
+/// The colour routes are drawn in, sRGB.
+pub const ROUTE_COLOR: [f32; 4] = [0.0, 0.78, 0.95, 0.95];
+/// The colour problem markers are drawn in, sRGB.
+pub const PROBLEM_COLOR: [f32; 4] = [0.95, 0.12, 0.1, 0.95];
+
+/// Lines for a check report: the route from start to goal and a red post
+/// at every problem that has a place.
+pub fn report_lines(report: &Report) -> Vec<Line> {
+    let mut lines = Vec::new();
+    if let Some(route) = &report.route {
+        for w in route.points.windows(2) {
+            let lift = Vec3::Y * 0.08;
+            lines.push(Line {
+                a: Vec3::from(w[0]) + lift,
+                b: Vec3::from(w[1]) + lift,
+                color: ROUTE_COLOR,
+                width: 0.18,
+            });
+        }
+    }
+    for p in &report.problems {
+        if let Some(at) = p.at {
+            let at = Vec3::from(at);
+            lines.push(Line {
+                a: at,
+                b: at + Vec3::Y * 2.4,
+                color: PROBLEM_COLOR,
+                width: 0.14,
+            });
+        }
+    }
+    lines
+}
+
+/// The camera for `view` on a target of the given width / height.
+pub fn camera_for(view: &View, level: &Level, built: &Built, aspect: f32) -> Camera {
+    let bounds = built
+        .bounds
+        .unwrap_or(Aabb::new(Vec3::splat(-5.0), Vec3::splat(5.0)));
+    match *view {
+        View::Iso => Camera::iso_fit(&bounds, aspect),
+        View::Top => Camera::top_fit(&bounds, aspect),
+        View::Eye {
+            pos,
+            yaw_deg,
+            pitch_deg,
+        } => Camera {
+            eye: pos + Vec3::Y * level.player.eye,
+            yaw: yaw_deg.to_radians(),
+            pitch: pitch_deg.to_radians(),
+            fov_y: 70f32.to_radians(),
+            ortho: None,
+        },
+        View::Camera(c) => c,
+    }
+}
+
+const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// Draws one picture of `level` without a window: RGBA8 rows, packed. With
+/// `report`, its route, problems and places to stand are drawn too.
+pub fn render_image(
+    level: &Level,
+    report: Option<&Report>,
+    view: &View,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, String> {
+    // Seen from a player's eyes, the marker the player stands on would
+    // fill the view: leave it out.
+    let trimmed;
+    let level = match view {
+        View::Eye { pos, .. } => {
+            trimmed = without_markers_at(level, *pos);
+            &trimmed
+        }
+        _ => level,
+    };
+    let gpu = gpu::open()?;
+    let size = (width.max(1), height.max(1));
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("image"),
+        size: wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: IMAGE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let target = texture.create_view(&Default::default());
+    let built = build(level);
+    let lines = report.map(report_lines).unwrap_or_default();
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, IMAGE_FORMAT);
+    renderer.set_scene(
+        &gpu.device,
+        &gpu.queue,
+        &SceneInput {
+            level,
+            built: &built,
+            selected: &[],
+            hide_ceilings: !matches!(view, View::Eye { .. } | View::Camera(_)),
+            lines: &lines,
+            cells: report.map(|r| (r.cells.as_slice(), r.cell)),
+            show_markers: true,
+        },
+    );
+    let aspect = size.0 as f32 / size.1 as f32;
+    let camera = camera_for(view, level, &built, aspect);
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    renderer.render(
+        &gpu.device,
+        &gpu.queue,
+        &mut encoder,
+        &target,
+        size,
+        [0.0, 0.0, size.0 as f32, size.1 as f32],
+        &camera,
+    );
+    gpu.queue.submit(Some(encoder.finish()));
+    readback::read(&gpu.device, &gpu.queue, &texture, size)
+}
+
+/// `level` without the markers standing where a player at `pos` is.
+fn without_markers_at(level: &Level, pos: Vec3) -> Level {
+    let reach = level.player.radius + 0.3;
+    let mut out = level.clone();
+    out.pieces.retain(|p| match p {
+        blockout_core::level::Piece::Marker(m) => {
+            let d = Vec3::new(m.x, m.y, m.z) - pos;
+            glam::Vec2::new(d.x, d.z).length() > reach || d.y.abs() > level.player.height
+        }
+        _ => true,
+    });
+    out
+}
+
+/// Saves RGBA8 pixels as a PNG file.
+pub fn save_png(
+    path: &std::path::Path,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<(), String> {
+    image::save_buffer(path, rgba, width, height, image::ExtendedColorType::Rgba8)
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blockout_core::level::{
+        Block, Dir, Marker, MarkerType, Opening, Piece, Preset, Ramp, Role, Room, Stairs,
+    };
+
+    /// Two rooms joined by a door, a ramp, stairs onto a platform, cover and
+    /// markers.
+    pub fn sample() -> Level {
+        let mut l = Level::new("Sample", Preset::Fps);
+        l.pieces.push(Piece::Room(Room {
+            name: "hall".into(),
+            w: 12.0,
+            d: 10.0,
+            ..Room::default()
+        }));
+        l.pieces.push(Piece::Room(Room {
+            name: "yard".into(),
+            x: 11.0,
+            w: 10.0,
+            d: 10.0,
+            ..Room::default()
+        }));
+        l.pieces.push(Piece::Opening(Opening {
+            name: "door".into(),
+            room: "yard".into(),
+            side: Dir::West,
+            ..Opening::default()
+        }));
+        l.pieces.push(Piece::Opening(Opening {
+            name: "window".into(),
+            room: "hall".into(),
+            side: Dir::South,
+            offset: -2.0,
+            width: 2.0,
+            height: 1.2,
+            sill: 1.0,
+        }));
+        l.pieces.push(Piece::Block(Block {
+            name: "platform".into(),
+            x: 13.0,
+            z: -3.0,
+            w: 4.0,
+            d: 3.0,
+            h: 2.0,
+            ..Block::default()
+        }));
+        l.pieces.push(Piece::Stairs(Stairs {
+            name: "stairs".into(),
+            x: 9.75,
+            z: -3.0,
+            w: 2.5,
+            d: 1.5,
+            h: 2.0,
+            up: Dir::East,
+            ..Stairs::default()
+        }));
+        l.pieces.push(Piece::Ramp(Ramp {
+            name: "ramp".into(),
+            x: -3.0,
+            z: 2.0,
+            w: 2.0,
+            d: 4.0,
+            h: 1.0,
+            up: Dir::North,
+            ..Ramp::default()
+        }));
+        for (i, (x, z)) in [(2.0, 2.0), (4.0, -1.0), (12.0, 3.0)].iter().enumerate() {
+            l.pieces.push(Piece::Block(Block {
+                name: format!("cover_{i}"),
+                x: *x,
+                z: *z,
+                w: 2.0,
+                d: 0.5,
+                h: 1.0,
+                role: Role::Cover,
+                ..Block::default()
+            }));
+        }
+        l.pieces.push(Piece::Marker(Marker {
+            name: "start".into(),
+            marker: MarkerType::Start,
+            x: -4.0,
+            z: -3.0,
+            facing: 90.0,
+            ..Marker::default()
+        }));
+        l.pieces.push(Piece::Marker(Marker {
+            name: "goal".into(),
+            marker: MarkerType::Goal,
+            x: 13.0,
+            y: 2.0,
+            z: -3.0,
+            ..Marker::default()
+        }));
+        l.pieces.push(Piece::Marker(Marker {
+            name: "enemy".into(),
+            marker: MarkerType::Enemy,
+            x: 12.0,
+            z: 2.0,
+            facing: 270.0,
+            ..Marker::default()
+        }));
+        l
+    }
+
+    #[test]
+    fn a_level_renders_headless() {
+        if let Err(e) = gpu::open() {
+            eprintln!("no GPU, skipped: {e}");
+            return;
+        }
+        let level = sample();
+        let report = blockout_core::check::check(&level);
+        let out = std::env::var_os("BLOCKOUT_RENDER_SAMPLES").map(std::path::PathBuf::from);
+        for (name, view) in [("iso", View::Iso), ("top", View::Top)] {
+            let px = render_image(&level, Some(&report), &view, 640, 400).unwrap();
+            assert_eq!(px.len(), 640 * 400 * 4);
+            let first = &px[0..4];
+            assert!(
+                px.chunks(4).any(|p| p != first),
+                "the {name} image is all one colour"
+            );
+            if let Some(dir) = &out {
+                save_png(&dir.join(format!("sample-{name}.png")), 640, 400, &px).unwrap();
+            }
+        }
+        let eye = View::Eye {
+            pos: Vec3::new(-4.0, 0.0, -3.0),
+            yaw_deg: 90.0,
+            pitch_deg: -5.0,
+        };
+        let px = render_image(&level, None, &eye, 320, 200).unwrap();
+        if let Some(dir) = &out {
+            save_png(&dir.join("sample-eye.png"), 320, 200, &px).unwrap();
+        }
+    }
+}

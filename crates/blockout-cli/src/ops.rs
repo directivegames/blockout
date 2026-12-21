@@ -149,6 +149,7 @@ pub fn render(level: &Level, args: &RenderArgs) -> Result<Vec<u8>> {
                 labels: args.labels,
                 report: report.as_ref(),
                 highlight: &args.highlight,
+                trails: &[],
             },
         );
     }
@@ -166,6 +167,7 @@ pub fn diff(old: &Level, new: &Level, args: &RenderArgs) -> Result<Vec<u8>> {
             labels: args.labels,
             report: None,
             highlight: &[],
+            trails: &[],
         },
     )
 }

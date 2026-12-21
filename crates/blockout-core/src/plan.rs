@@ -32,6 +32,8 @@ pub struct PlanOptions<'a> {
     pub report: Option<&'a Report>,
     /// Pieces to outline in blue.
     pub highlight: &'a [String],
+    /// Paths the player took (play runs), drawn in magenta.
+    pub trails: &'a [Vec<[f32; 3]>],
 }
 
 impl Default for PlanOptions<'_> {
@@ -43,6 +45,7 @@ impl Default for PlanOptions<'_> {
             labels: true,
             report: None,
             highlight: &[],
+            trails: &[],
         }
     }
 }
@@ -255,6 +258,14 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
     {
         let pts: Vec<(f32, f32)> = route.points.iter().map(|p| frame.px(p[0], p[2])).collect();
         d.polyline(&pts, [0.0, 0.55, 0.85, 0.95], 3.5);
+    }
+
+    for trail in opts.trails {
+        let pts: Vec<(f32, f32)> = trail.iter().map(|p| frame.px(p[0], p[2])).collect();
+        d.polyline(&pts, [0.85, 0.1, 0.75, 0.9], 2.5);
+        if let Some(&(x, y)) = pts.last() {
+            d.circle(x, y, 5.0, [0.85, 0.1, 0.75, 1.0]);
+        }
     }
 
     // Markers and notes.

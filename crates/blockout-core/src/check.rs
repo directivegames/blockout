@@ -541,6 +541,9 @@ struct Graph {
     links: Vec<Vec<Link>>,
     /// Nodes in each column.
     by_col: Vec<Vec<u32>>,
+    /// Extra cost of passing a node, higher near edges, so routes keep to
+    /// the middle of floors and stairs rather than their rims.
+    penalty: Vec<f32>,
 }
 
 fn graph(level: &Level, f: &Field) -> Graph {
@@ -707,10 +710,40 @@ fn graph(level: &Level, f: &Field) -> Graph {
             }
         }
     }
+    // How many walking steps each node is from an edge (up to EDGE_CELLS).
+    const EDGE_CELLS: u32 = 4;
+    let mut dist = vec![u32::MAX; nodes.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for (i, &e) in edge.iter().enumerate() {
+        if e {
+            dist[i] = 0;
+            queue.push_back(i as u32);
+        }
+    }
+    while let Some(n) = queue.pop_front() {
+        let d = dist[n as usize];
+        if d >= EDGE_CELLS {
+            continue;
+        }
+        for l in &links[n as usize] {
+            if !l.jump && dist[l.to as usize] == u32::MAX {
+                dist[l.to as usize] = d + 1;
+                queue.push_back(l.to);
+            }
+        }
+    }
+    let penalty = dist
+        .iter()
+        .map(|&d| {
+            let d = d.min(EDGE_CELLS) as f32;
+            0.12 * (1.0 - d / EDGE_CELLS as f32)
+        })
+        .collect();
     Graph {
         nodes,
         links,
         by_col,
+        penalty,
     }
 }
 
@@ -845,7 +878,7 @@ fn reach(level: &Level, built: &Built, report: &mut Report) {
                 continue;
             }
             for l in &g.links[n as usize] {
-                let nc = c + l.cost;
+                let nc = c + l.cost + g.penalty[l.to as usize];
                 if nc < cost[l.to as usize] {
                     cost[l.to as usize] = nc;
                     from[l.to as usize] = Some((n, l.jump));

@@ -1,5 +1,6 @@
 [package]
 name = "blockout-render"
+description = "Draws Blockout levels with wgpu, into a window or an image."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,3 +8,12 @@ repository.workspace = true
 
 [dependencies]
 blockout-core.workspace = true
+bytemuck.workspace = true
+glam.workspace = true
+image.workspace = true
+pollster.workspace = true
+wgpu.workspace = true
+winit.workspace = true
+
+[dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }

@@ -1,5 +1,6 @@
 [package]
 name = "blockout-sim"
+description = "Player movement for Blockout's play mode and its headless player, with Rapier."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,3 +8,6 @@ repository.workspace = true
 
 [dependencies]
 blockout-core.workspace = true
+glam.workspace = true
+serde.workspace = true
+rapier3d = "0.36"
