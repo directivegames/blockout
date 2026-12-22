@@ -76,6 +76,7 @@ impl Frame {
                 help: false,
                 ask: None,
                 themes: themes.in_status_bar(),
+                updates: None,
             },
             built_for: None,
             started: Instant::now(),

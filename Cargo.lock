@@ -517,9 +517,9 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "dg-dist"
-version = "0.6.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a98ffa58d92be08dec8d36ac3b6d621162fa26fcc4e181a823295a6a0c97399d"
+checksum = "21efb7e6537a549dddc9cdbebe26e0f271a9323783f7bca4760ddc2e28c30893"
 dependencies = [
  "dg-update",
  "serde_json",
@@ -527,10 +527,11 @@ dependencies = [
 
 [[package]]
 name = "dg-ui"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b303002f80ef0673de98d3e46acfe0f1ad4273cc585c9df394a2bb57e09b5c41"
+checksum = "0295b8710f653f1528ce6f091620e5a2a78f3c6cd8e6342eef1fdc00fb5b2750"
 dependencies = [
+ "dg-update",
  "egui",
  "serde",
  "serde_json",
@@ -538,9 +539,9 @@ dependencies = [
 
 [[package]]
 name = "dg-update"
-version = "0.6.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83bb5ea8bec6507bd7c70747605a4a674e63cea41fb04ea3e1df8e018c424906"
+checksum = "d3b068624c10a98974ab61b6b8dea7c9ca022c8e266ec125d860d967677c7aa8"
 dependencies = [
  "dunce",
  "semver",

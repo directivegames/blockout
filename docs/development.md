@@ -25,7 +25,7 @@ cargo run -p blockout-cli -- check examples/demo.blockout.json
 
 Needs a stable Rust toolchain (edition 2024). On Windows, the MSVC build tools; on macOS, the Xcode command line tools.
 
-The colour themes and the button that picks one come from `dg-ui` in [dg-app-kit](https://github.com/directivegames/dg-app-kit), with its `egui` feature. Its README says how to try a change to the kit here before it is published.
+The colour themes, the button that picks one and the update line come from `dg-ui` in [dg-app-kit](https://github.com/directivegames/dg-app-kit), with its `egui` feature. Its README says how to try a change to the kit here before it is published.
 
 ## Test
 
@@ -92,12 +92,12 @@ To change a published release's notes: `gh release edit v<version> --notes-file 
 
 ## Updates
 
-The window does not offer updates yet (the prototype has no update line in its status bar). `blockout --update` downloads the installer for this platform from the latest GitHub release, checks it against the release's `SHA256SUMS.txt` and installs it. On Windows the setup runs silently in the same mode (just me or all users); on macOS the app bundle is swapped for the one on the disk image. Only installed copies update themselves.
+The status bar offers updates with `dg-ui`'s `egui_update`: it checks at start and every 6 hours, in builds made by `cargo xtask dist`. `blockout --update` does the same from a terminal. It downloads the installer for this platform from the latest GitHub release, checks it against the release's `SHA256SUMS.txt` and installs it. On Windows the setup runs silently in the same mode (just me or all users); on macOS the app bundle is swapped for the one on the disk image. Only installed copies update themselves.
 
 The check calls the GitHub API without a token, so it only finds releases of a **public** repository.
 
 The contract between the updater and the release (change both sides together):
 
 - Release assets are named `blockout-<version>-windows-x64-setup.exe` and `blockout-<version>-macos-arm64.dmg` (from `name` in `app-spec.rs`), with `SHA256SUMS.txt` in `sha256sum` format.
-- The setup takes `/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER|/ALLUSERS [/RELAUNCH=yes]` and keeps its `AppId`. An installed copy has `unins000.exe` next to it.
+- The setup takes `/SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CURRENTUSER|/ALLUSERS [/RELAUNCH=yes] [/OPEN=<level>]` and keeps its `AppId`. An installed copy has `unins000.exe` next to it.
 - The disk image holds `blockout.app` at its root.

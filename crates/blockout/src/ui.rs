@@ -8,6 +8,7 @@ use blockout_core::check::Severity;
 use blockout_core::command::Command;
 use blockout_core::level::{Dir, Level, MarkerType, Piece, Preset, Role};
 use dg_ui::egui_theme_button::{ThemeButton, ThemeEvent};
+use dg_ui::egui_update::{UpdateEvent, UpdateStatus};
 use egui::{Color32, RichText};
 use glam::Vec3;
 use serde_json::{Map, Value};
@@ -28,6 +29,8 @@ pub enum Action {
     PlayFromStart,
     PlayFromCamera,
     StopPlay,
+    /// Install the downloaded update and start it.
+    RestartToUpdate,
     /// The answer to the question about unsaved changes.
     Answer(Answer),
 }
@@ -46,6 +49,8 @@ pub enum Then {
     New,
     Open,
     OpenPath(PathBuf),
+    /// Install the downloaded update, and open the level in it.
+    Update,
 }
 
 /// The question about unsaved changes, while it is on screen.
@@ -75,6 +80,9 @@ pub struct Session {
     pub ask: Option<Ask>,
     /// The theme button in the status bar.
     pub themes: ThemeButton,
+    /// The update offer at the left of the status bar. The window has one;
+    /// tests and images do not.
+    pub updates: Option<UpdateStatus>,
 }
 
 pub struct Out {
@@ -115,7 +123,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
     }
     menu(ui, s, &mut out);
     toolbar(ui, &mut s.ed);
-    status_bar(ui, s);
+    status_bar(ui, s, &mut out);
     problems_panel(ui, &mut s.ed);
     pieces_panel(ui, &mut s.ed);
     properties_panel(ui, &mut s.ed);
@@ -423,6 +431,11 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
                     if item(ui, "Keys and Mouse", "F1") {
                         s.help = true;
                     }
+                    if let Some(updates) = &s.updates
+                        && ui.button("Check for Updates…").clicked()
+                    {
+                        updates.check();
+                    }
                 });
             });
         });
@@ -472,7 +485,7 @@ fn marker_color(m: MarkerType, dark: bool) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-fn status_bar(ui: &mut egui::Ui, s: &mut Session) {
+fn status_bar(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     let look = style::look(ui.ctx());
     let ed = &mut s.ed;
     egui::Panel::bottom("status")
@@ -483,6 +496,17 @@ fn status_bar(ui: &mut egui::Ui, s: &mut Session) {
         )
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                if let Some(updates) = &s.updates {
+                    let event = ui.scope(|ui| {
+                        // A long failure leaves room for the level's state.
+                        ui.set_max_width(ui.available_width() * 0.5);
+                        updates.show(ui)
+                    });
+                    if event.inner == Some(UpdateEvent::Restart) {
+                        out.actions.push(Action::RestartToUpdate);
+                    }
+                    ui.separator();
+                }
                 let r = &ed.report;
                 let (e, w) = (r.errors(), r.warnings());
                 let col = if e > 0 {

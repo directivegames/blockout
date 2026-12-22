@@ -45,6 +45,8 @@ While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctr
 
 The palette button at the right of the status bar, or View > Theme…, picks the colours: light or dark as your system is, or one of 20 themes, the same as in the other Directive Games apps. The arrow keys show each theme as you reach it, Enter keeps it, and Esc goes back.
 
+Blockout looks for a new version when it starts and every few hours. The left of the status bar offers it: Update downloads it, and Restart to update installs it and opens your level again. It asks first if you have unsaved changes. Help > Check for Updates… looks right away.
+
 "Cut plan at" on the toolbar shows only what is below a height in the top view, for levels with more than one floor.
 
 When another program changes the open file (the command line, an AI agent, a text editor), the window reloads it. Ctrl+Z takes the reload back.

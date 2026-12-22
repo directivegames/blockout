@@ -83,7 +83,7 @@ Name: "{autodesktop}\Blockout"; Filename: "{app}\{#Exe}"; Tasks: desktopicon
 [Run]
 Filename: "{app}\{#Exe}"; Description: "Start Blockout"; Flags: postinstall nowait skipifsilent
 ; After an update from the app (silent, /RELAUNCH=yes).
-Filename: "{app}\{#Exe}"; Flags: nowait runasoriginaluser; Check: Relaunch
+Filename: "{app}\{#Exe}"; Parameters: "{code:RelaunchParams}"; Flags: nowait runasoriginaluser; Check: Relaunch
 
 [UninstallDelete]
 Type: dirifempty; Name: "{app}"
@@ -92,4 +92,12 @@ Type: dirifempty; Name: "{app}"
 function Relaunch: Boolean;
 begin
   Result := WizardSilent and (CompareText(ExpandConstant('{param:relaunch|no}'), 'yes') = 0);
+end;
+
+{ The level that was open, from /OPEN=<file>. }
+function RelaunchParams(Param: String): String;
+begin
+  Result := ExpandConstant('{param:open|}');
+  if Result <> '' then
+    Result := AddQuotes(Result);
 end;

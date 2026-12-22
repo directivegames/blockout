@@ -1,12 +1,14 @@
 //! The window: winit events, the GPU surface, file dialogs, and the mouse
 //! lock while playing.
 
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use blockout_render::gpu::{self, Gpu};
+use dg_ui::egui_update::UpdateStatus;
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
@@ -112,7 +114,11 @@ impl App {
         };
         surface.configure(&gpu.device, &config);
         let themes = blockout_core::data_dir().join(dg_ui::egui_theme::FILE);
-        let frame = Frame::new(&gpu.device, &gpu.queue, format, ed, Some(themes));
+        let mut frame = Frame::new(&gpu.device, &gpu.queue, format, ed, Some(themes));
+        // The window draws all the time, so nothing has to wake it when the
+        // line changes.
+        let updates = UpdateStatus::new(&crate::SPEC, "Blockout", &frame.ctx);
+        frame.s.updates = Some(updates);
         let egui_state = egui_winit::State::new(
             frame.ctx.clone(),
             egui::ViewportId::ROOT,
@@ -310,6 +316,20 @@ impl State {
                 self.show_dialog(Goal::Open, dialog);
             }
             Then::OpenPath(path) => open_path(&mut self.frame, path),
+            Then::Update => self.update(event_loop),
+        }
+    }
+
+    /// Installs the downloaded update, starts it with the open level and
+    /// quits. On Windows the setup runs once this copy has quit, and starts
+    /// the new one. If it fails, the status bar says why.
+    fn update(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(updates) = &self.frame.s.updates else {
+            return;
+        };
+        let (setup, args) = reopen(self.frame.s.ed.path.as_deref());
+        if updates.restart(&setup, &args) {
+            event_loop.exit();
         }
     }
 
@@ -318,6 +338,7 @@ impl State {
             Action::Quit => self.close_level(Then::Quit, event_loop),
             Action::New => self.close_level(Then::New, event_loop),
             Action::Open => self.close_level(Then::Open, event_loop),
+            Action::RestartToUpdate => self.close_level(Then::Update, event_loop),
             Action::Save => self.save(None, event_loop),
             Action::SaveAs => self.save_as(None),
             Action::Export => {
@@ -431,6 +452,22 @@ impl State {
     }
 }
 
+/// What starts the new version with the level at `path`: a switch for the
+/// Windows setup (`RelaunchParams` in platform/windows/installer.iss), and
+/// an argument elsewhere. The path is made whole, as the new version starts
+/// in another folder.
+fn reopen(path: Option<&Path>) -> (dg_update::Setup, Vec<OsString>) {
+    let mut setup = dg_update::Setup::default();
+    let mut args = Vec::new();
+    if let Some(path) = path {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        let open = path.display().to_string();
+        setup.params.push(("OPEN".into(), open));
+        args.push(path.into_os_string());
+    }
+    (setup, args)
+}
+
 fn open_path(frame: &mut Frame, path: PathBuf) {
     match Editor::open(&path) {
         Ok(ed) => {
@@ -463,4 +500,28 @@ fn slug(name: &str) -> String {
         .collect();
     let s = s.trim_matches('_').to_string();
     if s.is_empty() { "level".into() } else { s }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_opens_the_level_again_by_its_whole_path() {
+        let (setup, args) = reopen(Some(Path::new("my levels/a.blockout.json")));
+        let [arg] = &args[..] else {
+            panic!("{args:?}");
+        };
+        let path = Path::new(arg);
+        assert!(path.is_absolute(), "{path:?}");
+        assert!(path.ends_with("my levels/a.blockout.json"), "{path:?}");
+        let open = path.display().to_string();
+        assert_eq!(setup.params, [("OPEN".to_string(), open)]);
+    }
+
+    #[test]
+    fn a_level_without_a_file_is_not_opened_after_an_update() {
+        let (setup, args) = reopen(None);
+        assert!(setup.params.is_empty() && args.is_empty());
+    }
 }
