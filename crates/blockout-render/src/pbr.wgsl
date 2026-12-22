@@ -179,7 +179,10 @@ fn tone_map(c: vec3<f32>) -> vec3<f32> {
 
 // The light that `tone_map` turns into `c`.
 fn before_tone_map(c: vec3<f32>) -> vec3<f32> {
-    let y = min(c, vec3<f32>(0.9));
+    // Bright light is eased toward the most the screen shows, not cut off,
+    // so the light around a lamp fades without an edge.
+    let over = max(c - 0.65, vec3<f32>(0.0));
+    let y = min(c, vec3<f32>(0.65)) + 0.27 * over / (over + 0.27);
     let a = 2.51 - 2.43 * y;
     let b = 0.03 - 0.59 * y;
     return (sqrt(b * b + 4.0 * a * 0.14 * y) - b) / (2.0 * a) / 0.58;

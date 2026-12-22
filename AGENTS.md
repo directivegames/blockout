@@ -13,7 +13,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out. `hull.rs`: free-form solids and curved sheets.
   - `quake.rs`: levels of Quake III Arena turned into ours. `quake/bsp.rs`, `quake/map.rs` and `quake/zip.rs` read the files, and `quake/look.rs` the game's materials.
   - `material.rs`: the materials of a level, which side of a piece has which (`Skin`), and their pictures (`Pictures`), kept in `textures` beside the level file.
-  - `light.rs`: the light of lamps and glowing materials, worked out once for a level, with walls in its way.
+  - `light.rs`: the light of lamps and glowing materials, worked out once for a level: soft shadows, and what lit surfaces throw back.
   - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
   - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
 - `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one. `shader.wgsl` is the plain look, `pbr.wgsl` the realistic light of play mode. `textures.rs` loads the pictures of materials. `mannequin.rs`: the player's body and its movement, made in code.

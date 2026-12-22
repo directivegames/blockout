@@ -229,8 +229,15 @@ pub fn render_image(
 /// The light of a level's lamps, worked out for play mode.
 pub struct Lit {
     pub baked: Baked,
-    /// To ask for the light on what moves.
-    pub lights: Lights,
+    lights: Lights,
+}
+
+impl Lit {
+    /// The light on something in the air at `p`: red, green and blue, and
+    /// how much of the sky it sees.
+    pub fn at(&self, p: Vec3) -> glam::Vec4 {
+        glam::Vec4::from(self.lights.at(p)) + self.baked.bounce.at(p).extend(0.0)
+    }
 }
 
 /// Works out the light in `level` as play mode draws it, with the materials

@@ -99,7 +99,7 @@ The tree holds the level's floors, the highest first, with their pieces under th
 
 A level can have materials: pictures on its pieces, such as stone or metal. The Materials button on the toolbar (or F4) switches between them and the plain colours, and Blockout remembers it. Select a piece to pick another material for it. The pictures are in a `textures` folder beside the level file, so keep the two together. The view from above, lifts, and the `.glb` export stay in plain colours.
 
-A level can have lamps. The Lamp tool hangs one, and its settings are its colour, its brightness one metre away, and its beam: 0 shines all around, and more is a cone, such as 60° for a spotlight. A lamp shows its light when you play with the realistic light, and walls keep it out. Blockout works the light out when you start to play, which takes up to a few seconds in a very large level. In a level without lamps there is daylight everywhere.
+A level can have lamps. The Lamp tool hangs one, and its settings are its colour, its brightness one metre away, and its beam: 0 shines all around, and more is a cone, such as 60° for a spotlight. A lamp shows its light when you play with the realistic light. Walls and furniture throw soft shadows of it, and lit walls and floors throw a little light back, so a shadow is not black. Things thinner than 0.4 m, such as bars, throw no shadow of a lamp. Blockout works the light out when you start to play, which takes up to a few seconds in a very large level. In a level without lamps there is daylight everywhere.
 
 "Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
 

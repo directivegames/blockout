@@ -115,10 +115,8 @@ impl Lamps {
     pub fn on_player(&mut self, lit: &Lit, p: Vec3) -> [f32; 4] {
         let light = match self.player {
             Some((at, light)) if at == p => light,
-            Some((at, light)) if at.distance(p) < 2.0 => {
-                light.lerp(Vec4::from(lit.lights.at(p)), 0.2)
-            }
-            _ => Vec4::from(lit.lights.at(p)),
+            Some((at, light)) if at.distance(p) < 2.0 => light.lerp(lit.at(p), 0.2),
+            _ => lit.at(p),
         };
         self.player = Some((p, light));
         light.to_array()

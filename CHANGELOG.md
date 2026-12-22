@@ -3,6 +3,16 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
+## Unreleased
+
+### Changes
+
+- The shadows of lamps have soft edges, and lit walls and floors throw a little light back into them. They were black blots with ragged edges. Working out the light takes longer in large levels.
+
+### Fixes
+
+- Light close to a lamp fades softly. It was a flat disc with a hard edge.
+
 ## 0.4.0 (2026-12-22)
 
 Many new pieces, from arches and lifts to lamps, materials on their surfaces, and levels brought in from Quake III Arena. Large levels are much faster.

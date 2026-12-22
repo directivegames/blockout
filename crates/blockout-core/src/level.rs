@@ -967,7 +967,8 @@ impl Default for Marker {
 }
 
 /// A lamp: light from a point, seen in the realistic light of play mode.
-/// Walls stop it.
+/// Walls and furniture throw soft shadows of it; things thinner than 0.4 m
+/// do not. In a level without lamps there is daylight everywhere.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Lamp {
