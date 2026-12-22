@@ -5,13 +5,16 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
+use blockout_core::settings::Settings;
 use blockout_render::{Backdrop, Line, Renderer, SceneInput, report_lines};
 use dg_ui::egui_theme::{Appearance, Themes};
 use dg_ui::egui_theme_button::ThemeButton;
 use glam::Vec3;
 
 use crate::editor::Editor;
+use crate::perf::Perf;
 use crate::play::Play;
+use crate::tree::Tree;
 use crate::ui::{self, Action, Session};
 
 pub struct Frame {
@@ -33,6 +36,12 @@ pub struct FrameOut {
 }
 
 const TRAIL_COLOR: [f32; 4] = [0.85, 0.1, 0.75, 1.0];
+
+/// The colour of a line from checks that are out of date.
+fn faded([r, g, b, a]: [f32; 4]) -> [f32; 4] {
+    let mix = |v: f32| v * 0.3 + 0.6 * 0.7;
+    [mix(r), mix(g), mix(b), a]
+}
 
 impl Frame {
     /// `theme_file` holds the user's choice of theme. Without one the frame
@@ -77,6 +86,11 @@ impl Frame {
                 ask: None,
                 themes: themes.in_status_bar(),
                 updates: None,
+                settings: Settings::default(),
+                settings_file: None,
+                perf: Perf::default(),
+                menu_keys: Default::default(),
+                tree: Tree::default(),
             },
             built_for: None,
             started: Instant::now(),
@@ -141,9 +155,11 @@ impl Frame {
         size: (u32, u32),
         mut raw: egui::RawInput,
     ) -> FrameOut {
+        self.s.perf.begin(Instant::now());
         if self.s.play.is_none() {
             self.s.ed.poll_file();
         }
+        self.s.ed.poll_checks();
         if raw.time.is_none() {
             raw.time = Some(self.started.elapsed().as_secs_f64());
         }
@@ -180,7 +196,13 @@ impl Frame {
             let ed = &self.s.ed;
             let mut lines: Vec<Line> = Vec::new();
             if !playing {
-                lines.extend(report_lines(&ed.report));
+                let mut report = report_lines(&ed.report);
+                if ed.checks_old {
+                    for l in &mut report {
+                        l.color = faded(l.color);
+                    }
+                }
+                lines.extend(report);
             }
             for trail in &ed.trails {
                 for w in trail.windows(2) {
@@ -200,8 +222,9 @@ impl Frame {
             } else {
                 ed.selected_indices()
             };
-            let cells =
-                (ed.show_reach && !playing).then_some((ed.report.cells.as_slice(), ed.report.cell));
+            // Old reach colours would lie on floors that have moved away.
+            let cells = (ed.show_reach && !playing && !ed.checks_old)
+                .then_some((ed.report.cells.as_slice(), ed.report.cell));
             self.renderer.set_scene(
                 device,
                 queue,
@@ -283,6 +306,7 @@ impl Frame {
                 _ => None,
             })
             .next_back();
+        self.s.perf.end(Instant::now());
         FrameOut {
             window_theme,
             platform: full.platform_output,

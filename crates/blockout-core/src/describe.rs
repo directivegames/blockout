@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use crate::check::Report;
+use crate::floor::Floors;
 use crate::level::{Dir, Level, Piece, Room};
 
 /// The level in a few lines of plain text. With `report`, the check results
@@ -30,6 +31,40 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
         p.slope
     );
     let _ = writeln!(s, "Grid: {} m. Axes: x east, y up, z south.", level.grid);
+
+    let floors = Floors::of(level);
+    if floors.list().len() > 1 {
+        let _ = writeln!(s, "\nFloors, from the top:");
+        for (i, f) in floors.list().iter().enumerate().rev() {
+            let on_it: Vec<&Piece> = level
+                .pieces
+                .iter()
+                .filter(|p| floors.of_piece(level, p) == i)
+                .collect();
+            let rooms: Vec<&str> = on_it
+                .iter()
+                .filter(|p| matches!(p, Piece::Room(_)))
+                .map(|p| p.name())
+                .collect();
+            let rooms = if rooms.is_empty() {
+                "no rooms".to_string()
+            } else {
+                format!("rooms {}", rooms.join(", "))
+            };
+            let ups: String = on_it
+                .iter()
+                .filter_map(|p| Some((p.name(), floors.way_up(p)?)))
+                .map(|(name, to)| format!("; {name} up to {}", floors.list()[to].name))
+                .collect();
+            let _ = writeln!(
+                s,
+                "- {} at y {}: {} pieces, {rooms}{ups}",
+                f.name,
+                f.y,
+                on_it.len()
+            );
+        }
+    }
 
     let rooms: Vec<&Room> = level
         .pieces

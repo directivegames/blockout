@@ -9,9 +9,26 @@ use serde::{Deserialize, Serialize};
 
 /// The app's own settings: add them here as fields. `#[serde(default)]`
 /// lets a file from an older version, without a new field, still load.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings {}
+pub struct Settings {
+    /// The 3D view's share of the width beside the plan view, 0 to 1.
+    pub split: f32,
+    /// Show how fast the window draws.
+    pub show_fps: bool,
+    /// Show the map while playing.
+    pub show_map: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            split: 0.5,
+            show_fps: true,
+            show_map: true,
+        }
+    }
+}
 
 impl Settings {
     /// The default settings file.
@@ -49,7 +66,11 @@ mod tests {
     fn saved_settings_load_back_the_same() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("nested").join("settings.json");
-        let settings = Settings::default();
+        let settings = Settings {
+            split: 0.3,
+            show_fps: false,
+            show_map: false,
+        };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file), settings);
     }

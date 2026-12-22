@@ -8,6 +8,7 @@ use blockout_core::geom::{Shape, piece_bounds};
 use blockout_core::level::{
     Block, Cut, Dir, Marker, Note, Opening, Piece, Pillar, Ramp, Role, Room, Stairs, snap,
 };
+use blockout_core::plan::shown_parts;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use glam::{Vec2 as V2, Vec3};
 
@@ -89,12 +90,21 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
     painter.rect_filled(rect, 0.0, look.plan);
     grid(&painter, &v, &look);
 
+    let shown = ed.floor_shown();
+    let on_floor = |p: &Piece| ed.on_floor(p);
+    let height_shown = |y: f32| shown.is_none_or(|f| ed.floors.at(y) == f);
+    // A line between floors shows on both.
+    let line_shown = |a: [f32; 3], b: [f32; 3]| height_shown(a[1]) || height_shown(b[1]);
+    // What the checks found fades once the level has changed.
+    let fresh = if ed.checks_old { 0.35 } else { 1.0 };
+
     // Shapes, lower first.
     let mut solids: Vec<_> = ed
         .built
         .solids
         .iter()
         .filter(|s| ed.cut.is_none_or(|c| s.shape.bounds().min.y < c))
+        .filter(|s| shown.is_none_or(|f| ed.floors.of_solid(&ed.level, s) == Some(f)))
         .collect();
     solids.sort_by(|a, b| a.shape.bounds().max.y.total_cmp(&b.shape.bounds().max.y));
     let (lo, hi) = solids.iter().fold((f32::MAX, f32::MIN), |(lo, hi), s| {
@@ -131,21 +141,41 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         }
     }
 
+    // The floor below, in outline.
+    if ed.show_below
+        && let Some(below) = shown.and_then(|f| f.checked_sub(1))
+    {
+        for p in &ed.level.pieces {
+            if ed.floors.of_piece(&ed.level, p) == below
+                && matches!(p, Piece::Room(_) | Piece::Block(_) | Piece::Pillar(_))
+                && let Some(b) = piece_bounds(&ed.level, p)
+            {
+                let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
+                dashed(&painter, r, Stroke::new(1.0, look.muted));
+            }
+        }
+    }
+
     // Reach: unreachable places in red (reachable ones are the norm).
     if ed.show_reach {
         let half = ed.report.cell / 2.0;
         for (p, ok) in &ed.report.cells {
-            if *ok || ed.cut.is_some_and(|c| p[1] >= c) {
+            if *ok || ed.cut.is_some_and(|c| p[1] >= c) || !height_shown(p[1]) {
                 continue;
             }
             let r = v.rect_world(p[0] - half, p[2] - half, p[0] + half, p[2] + half);
-            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(230, 40, 40, 90));
+            painter.rect_filled(
+                r,
+                0.0,
+                Color32::from_rgba_unmultiplied(230, 40, 40, 90).gamma_multiply(fresh),
+            );
         }
     }
 
     // Openings: a bar across the gap.
     for p in &ed.level.pieces {
         if let Piece::Opening(o) = p
+            && on_floor(p)
             && let Some(b) = piece_bounds(&ed.level, p)
         {
             let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
@@ -165,20 +195,22 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
 
     // The route and play trails.
     if let Some(route) = &ed.report.route {
-        let pts: Vec<Pos2> = route
-            .points
-            .iter()
-            .map(|p| v.to_screen(p[0], p[2]))
-            .collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(3.0, style::ROUTE)));
+        let line = Stroke::new(3.0, style::ROUTE.gamma_multiply(fresh));
+        for part in shown_parts(&route.points, line_shown) {
+            let pts = part.iter().map(|p| v.to_screen(p[0], p[2])).collect();
+            painter.add(egui::Shape::line(pts, line));
+        }
     }
     for trail in &ed.trails {
-        let pts: Vec<Pos2> = trail.iter().map(|p| v.to_screen(p.x, p.z)).collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(2.0, style::TRAIL)));
+        let points: Vec<[f32; 3]> = trail.iter().map(|p| p.to_array()).collect();
+        for part in shown_parts(&points, line_shown) {
+            let pts = part.iter().map(|p| v.to_screen(p[0], p[2])).collect();
+            painter.add(egui::Shape::line(pts, Stroke::new(2.0, style::TRAIL)));
+        }
     }
 
     // Markers and notes.
-    for p in &ed.level.pieces {
+    for p in ed.level.pieces.iter().filter(|p| on_floor(p)) {
         match p {
             Piece::Marker(m) => {
                 let c = v.to_screen(m.x, m.z);
@@ -229,7 +261,24 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
 
     // Names.
     let font = egui::FontId::proportional(13.0);
-    for p in &ed.level.pieces {
+    let label = |at: Pos2, text: String, col: Color32| {
+        let galley = painter.layout(text, font.clone(), col, f32::INFINITY);
+        let r = Rect::from_center_size(at, galley.size()).expand(2.0);
+        painter.rect_filled(r, 2.0, look.label);
+        painter.galley(r.min + Vec2::splat(2.0), galley, col);
+    };
+    // Stairs from the floor below arrive here.
+    if let Some(f) = shown {
+        for p in ed.floors.ways_down(&ed.level, f) {
+            if let Some(b) = piece_bounds(&ed.level, p) {
+                let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
+                dashed(&painter, r, Stroke::new(1.5, look.select));
+                let text = format!("Down to {}", ed.floors.list()[f - 1].name);
+                label(r.center_bottom() + Vec2::new(0.0, 12.0), text, look.select);
+            }
+        }
+    }
+    for p in ed.level.pieces.iter().filter(|p| on_floor(p)) {
         let Some(b) = piece_bounds(&ed.level, p) else {
             continue;
         };
@@ -237,6 +286,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             continue;
         }
         let text = match p {
+            _ if let Some(to) = ed.floors.way_up(p) => {
+                format!("Up to {}", ed.floors.list()[to].name)
+            }
             Piece::Room(r) => format!("{}\n{}×{} m", r.name, r.w, r.d),
             Piece::Marker(m) => m.name.clone(),
             Piece::Opening(_) | Piece::Note(_) => continue,
@@ -251,22 +303,21 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             }
             _ => v.to_screen(b.center().x, b.center().z),
         };
-        let galley = painter.layout(text, font.clone(), look.text, f32::INFINITY);
-        let r = Rect::from_center_size(at, galley.size()).expand(2.0);
-        painter.rect_filled(r, 2.0, look.label);
-        painter.galley(r.min + Vec2::splat(2.0), galley, look.text);
+        label(at, text, look.text);
     }
 
     // Numbered problems, as in the problems list.
     for (i, p) in ed.report.problems.iter().enumerate() {
-        let Some(at) = p.at else { continue };
+        let Some(at) = p.at.filter(|at| height_shown(at[1])) else {
+            continue;
+        };
         let c = v.to_screen(at[0], at[2]);
         let col = match p.severity {
             Severity::Error => style::ERROR_MARK,
             Severity::Warning => style::WARNING_MARK,
             Severity::Info => style::INFO_MARK,
         };
-        painter.circle_filled(c, 9.0, col);
+        painter.circle_filled(c, 9.0, col.gamma_multiply(fresh));
         painter.text(
             c,
             egui::Align2::CENTER_CENTER,
@@ -486,8 +537,8 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
     } else {
         (lo + hi) / 2.0
     };
-    let below = ed.cut.unwrap_or(f32::INFINITY);
-    let floor = ed.floor_at(center.x, center.y, below);
+    let floor = ed.ground_at(center.x, center.y);
+    let storey = ed.floor_shown().map(|f| &ed.floors.list()[f..]);
     // Ramps and stairs climb along their longer side, northward or east.
     let up = if size.y >= size.x {
         Dir::North
@@ -500,7 +551,12 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
             z: center.y,
             w: size.x,
             d: size.y,
-            y: ed.cut.map_or(0.0, |c| snap((c - 1.5).max(0.0), 0.25)),
+            // On the floor itself, even over a block.
+            y: match (storey, ed.cut) {
+                (Some(s), _) => s[0].y,
+                (None, Some(c)) => snap((c - 1.5).max(0.0), 0.25),
+                (None, None) => 0.0,
+            },
             ..Room::default()
         }),
         Tool::Block => Piece::Block(Block {
@@ -526,7 +582,12 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
             w: size.x,
             d: size.y,
             y: floor,
-            h: 2.5,
+            // Up to the next floor, if there is one.
+            h: storey
+                .and_then(|s| s.get(1))
+                .map(|next| next.y - floor)
+                .filter(|h| *h > 0.0)
+                .unwrap_or(2.5),
             up,
             ..Stairs::default()
         }),
@@ -553,8 +614,7 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
 fn create_point(ed: &mut Editor, tool: Tool, w: V2) {
     let g = ed.level.grid;
     let (x, z) = (snap(w.x, g), snap(w.y, g));
-    let below = ed.cut.unwrap_or(f32::INFINITY);
-    let floor = ed.floor_at(x, z, below);
+    let floor = ed.ground_at(x, z);
     let piece = match tool {
         Tool::Pillar => Piece::Pillar(Pillar {
             x,
@@ -606,7 +666,7 @@ fn nearest_wall(ed: &Editor, w: V2) -> Option<(String, Dir, f32)> {
     let mut best: Option<(f32, String, Dir, f32)> = None;
     for p in &ed.level.pieces {
         let Piece::Room(r) = p else { continue };
-        if !r.walls {
+        if !r.walls || !ed.on_floor(p) {
             continue;
         }
         for side in Dir::ALL {
@@ -750,6 +810,17 @@ fn grid(painter: &egui::Painter, v: &View, look: &Look) {
             Stroke::new(1.5, major),
         );
     }
+}
+
+fn dashed(painter: &egui::Painter, r: Rect, line: Stroke) {
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+        r.left_top(),
+    ];
+    painter.extend(egui::Shape::dashed_line(&corners, line, 6.0, 4.0));
 }
 
 fn chevron(painter: &egui::Painter, r: Rect, up: Dir, col: Color32) {

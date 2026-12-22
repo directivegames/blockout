@@ -158,6 +158,7 @@ impl Server {
                     (r.width, r.height) = (1280, 800);
                 }
                 r.cut = args["cut"].as_f64().map(|c| c as f32);
+                r.floor = args["floor"].as_str().map(String::from);
                 r.labels = args["labels"].as_bool().unwrap_or(true);
                 r.checks = args["checks"].as_bool().unwrap_or(true);
                 if let Some(h) = args["highlight"].as_array() {
@@ -238,6 +239,9 @@ const INSTRUCTIONS: &str = "Blockout builds game levels from simple shapes. A le
 opening, cut, marker, note). Axes: x east, y up, z south, metres; pieces are placed by the \
 centre of their footprint (x, z) and the height of their bottom (y). Rooms get a floor and four \
 walls; rooms that touch share a wall; an opening (door or window) on a room's side cuts it. \
+A level can have floors (storeys): a piece is on the highest floor not above it. Upper rooms \
+have a higher y; stairs up to one need a cut through its floor. Render the plan one floor at \
+a time. \
 Workflow: blockout_new, then blockout_edit with a list of commands, then blockout_render \
 (view plan) and blockout_check to see the result, and fix the problems. A level needs a \
 start marker, and usually a goal marker. The Blockout app reloads the file when it changes, \
@@ -257,7 +261,10 @@ object with \"op\": \
 {\"op\":\"add\",\"piece\":{\"kind\":\"marker\",\"marker\":\"start\",\"x\":-3,\"y\":0,\"z\":0,\"facing\":90}}, \
 {\"op\":\"set\",\"name\":\"hall\",\"fields\":{\"w\":12}}, {\"op\":\"move\",\"names\":[\"hall\"],\"by\":[2,0,0]}, \
 {\"op\":\"delete\",\"names\":[\"crate_1\"]}, {\"op\":\"rename\",\"name\":\"a\",\"to\":\"b\"}, \
-{\"op\":\"duplicate\",\"names\":[\"hall\"],\"by\":[12,0,0]}, {\"op\":\"player\",\"preset\":\"platformer\",\"fields\":{\"jump\":2}}. \
+{\"op\":\"duplicate\",\"names\":[\"hall\"],\"by\":[12,0,0]}, {\"op\":\"player\",\"preset\":\"platformer\",\"fields\":{\"jump\":2}}, \
+{\"op\":\"add_floor\",\"name\":\"Upper\",\"y\":3.7} (both optional), \
+{\"op\":\"set_floor\",\"name\":\"Upper\",\"to\":\"Attic\",\"y\":4} (its pieces move with it), \
+{\"op\":\"remove_floor\",\"name\":\"Upper\"} (its pieces stay). \
 Roles: solid, floor, wall, cover, climb, danger, blocker, deco. Sides and up: north (-z), south (+z), east (+x), west (-x). \
 Marker types: start, goal, checkpoint, enemy, pickup, camera. Call blockout_schema for every field.";
     json!([
@@ -297,7 +304,8 @@ Marker types: start, goal, checkpoint, enemy, pickup, camera. Call blockout_sche
                 "file": file_prop(),
                 "view": { "type": "string", "description": "plan (default), top, iso, eye:<marker name>, camera:<marker name>" },
                 "width": { "type": "integer" }, "height": { "type": "integer" },
-                "cut": { "type": "number", "description": "Plan view: only shapes whose bottom is below this height (one storey)." },
+                "floor": { "type": "string", "description": "Plan view: only this floor (storey), by name, with the outlines of the one below. blockout_describe lists the floors." },
+                "cut": { "type": "number", "description": "Plan view: only shapes whose bottom is below this height." },
                 "labels": { "type": "boolean", "description": "Write piece names (default true)." },
                 "checks": { "type": "boolean", "description": "Draw the check results (default true)." },
                 "highlight": { "type": "array", "items": { "type": "string" }, "description": "Pieces to outline." },

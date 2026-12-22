@@ -8,11 +8,17 @@
 mod app;
 mod editor;
 mod frame;
+mod icons;
+mod menu_keys;
+mod minimap;
+mod perf;
 mod plan_view;
 mod play;
+mod side_view;
 mod style;
 #[cfg(test)]
 mod tests;
+mod tree;
 mod ui;
 mod view3d;
 
@@ -35,6 +41,7 @@ program, such as blockout-cli or an AI agent, changes it.
       --size WxH             its size (default 1600x1000)
       --layout split|3d|plan which views to show
       --select <name>        select a piece first
+      --floor <name>|all     the floor to show (default: the start marker's)
       --play                 show play mode, from the start marker
       --theme <name>         its theme, such as \"GitHub Dark\" (default GitHub Light)
   -V, --version            print the version
@@ -89,6 +96,7 @@ fn run(args: Vec<String>) -> Result<()> {
                 })
             }
             "--select" => shot.select.push(value()?),
+            "--floor" => shot.floor = Some(value()?),
             "--play" => shot.play = true,
             "--theme" => {
                 let name = value()?;
@@ -116,6 +124,7 @@ struct Shot {
     size: (u32, u32),
     layout: Option<editor::Layout>,
     select: Vec<String>,
+    floor: Option<String>,
     play: bool,
     theme: Option<&'static egui_theme::Theme>,
 }
@@ -135,6 +144,17 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
             bail!("no piece is named {name:?}");
         }
         ed.select(Some(name), true);
+    }
+    match shot.floor.as_deref() {
+        Some("all") => ed.show_floor(None),
+        Some(name) => {
+            let floor = ed.floors.find(name);
+            if floor.is_none() {
+                bail!("no floor is named {name:?}");
+            }
+            ed.show_floor(floor);
+        }
+        None => {}
     }
     let (w, h) = if shot.size.0 == 0 {
         (1600, 1000)
@@ -159,6 +179,8 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
     });
     let view = texture.create_view(&Default::default());
     let mut frame = frame::Frame::new(&gpu.device, &gpu.queue, format, ed, None);
+    // Its numbers would make every image different.
+    frame.s.settings.show_fps = false;
     if let Some(theme) = shot.theme {
         let themes = egui_theme::Themes::default().picking(&theme.name, theme.dark);
         egui_theme::apply(&themes, &frame.ctx);

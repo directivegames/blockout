@@ -80,6 +80,9 @@ pub struct Sim {
     broad: BroadPhaseBvh,
     controller: KinematicCharacterController,
     state: PlayerState,
+    /// Where the feet were a tick before [`Sim::state`].
+    before: Vec3,
+    /// Time not yet simulated: less than a tick.
     accumulator: f32,
     /// The lowest point of the level.
     lowest: f32,
@@ -182,6 +185,7 @@ impl Sim {
             broad,
             controller,
             state: PlayerState::default(),
+            before: Vec3::ZERO,
             accumulator: 0.0,
             lowest,
             momentum: Vec3::ZERO,
@@ -199,6 +203,7 @@ impl Sim {
             feet,
             ..PlayerState::default()
         };
+        self.before = feet;
         self.accumulator = 0.0;
         self.momentum = Vec3::ZERO;
     }
@@ -207,11 +212,22 @@ impl Sim {
         &self.state
     }
 
+    /// The state to draw. The player moves in ticks, which do not line up
+    /// with frames, so drawing [`Sim::state`] would judder. This one is
+    /// between the last two ticks, as far along as the time is.
+    pub fn drawn(&self) -> PlayerState {
+        PlayerState {
+            feet: self.before.lerp(self.state.feet, self.accumulator / STEP),
+            ..self.state
+        }
+    }
+
     /// Moves the player for `dt` seconds of input.
     pub fn step(&mut self, dt: f32, input: &MoveInput) -> &PlayerState {
         self.accumulator += dt.clamp(0.0, 0.1);
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
+            self.before = self.state.feet;
             self.tick(input);
         }
         &self.state
@@ -612,5 +628,36 @@ mod tests {
         let r = right_dir(0.0);
         assert!((r - Vec3::X).length() < 1e-5);
         let _ = Dir::North;
+    }
+
+    #[test]
+    fn the_drawn_player_moves_evenly_when_frames_and_ticks_do_not_line_up() {
+        let mut level = Level::new("floor", Preset::Fps);
+        level.pieces.push(Piece::Room(Room {
+            name: "yard".into(),
+            w: 60.0,
+            d: 60.0,
+            walls: false,
+            ..Room::default()
+        }));
+        let mut sim = Sim::new(&level);
+        sim.spawn(Vec3::new(0.0, 0.0, 20.0));
+        let forward = MoveInput {
+            forward: 1.0,
+            ..MoveInput::default()
+        };
+        // 100 frames a second against 120 ticks.
+        let dt = 0.01;
+        for _ in 0..100 {
+            sim.step(dt, &forward);
+        }
+        let mut last = sim.drawn().feet.z;
+        for _ in 0..50 {
+            sim.step(dt, &forward);
+            let now = sim.drawn().feet.z;
+            let want = level.player.walk * dt;
+            assert!((last - now - want).abs() < want * 0.05, "{}", last - now);
+            last = now;
+        }
     }
 }

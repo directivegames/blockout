@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::floor::{Floor, Floors, round};
 use crate::level::{Level, Piece, Player, Preset};
 
 /// One edit.
@@ -43,9 +44,29 @@ pub enum Command {
         #[serde(default)]
         grid: Option<f32>,
     },
+    /// Add a floor (a storey). Without `y` it goes on top of the highest
+    /// one; without a name it gets one, such as `Upper`.
+    AddFloor {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        y: Option<f32>,
+    },
+    /// Rename a floor (`to`), or change its height (`y`). Its pieces move up
+    /// or down with it.
+    SetFloor {
+        name: String,
+        #[serde(default)]
+        to: Option<String>,
+        #[serde(default)]
+        y: Option<f32>,
+    },
+    /// Take a floor off the list. Its pieces stay where they are.
+    RemoveFloor { name: String },
 }
 
-/// What a command changed, by piece name.
+/// What a command changed, by piece name. Floors are not pieces, so adding
+/// one is not in here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Applied {
     pub created: Vec<String>,
@@ -73,6 +94,9 @@ impl Command {
             Command::Duplicate { names, .. } => format!("Duplicate {}", list(names)),
             Command::Player { .. } => "Change player sizes".into(),
             Command::Level { .. } => "Change level".into(),
+            Command::AddFloor { .. } => "Add floor".into(),
+            Command::SetFloor { name, .. } => format!("Change floor {name}"),
+            Command::RemoveFloor { name } => format!("Remove floor {name}"),
         }
     }
 }
@@ -125,6 +149,19 @@ fn index(level: &Level, name: &str) -> Result<usize> {
     level
         .find(name)
         .with_context(|| format!("no piece is named {name:?}"))
+}
+
+/// The floors, and the place of the one called `name` among them.
+fn floor_index(level: &Level, name: &str) -> Result<(Floors, usize)> {
+    let floors = Floors::of(level);
+    let i = floors.find(name).with_context(|| {
+        let names: Vec<&str> = floors.list().iter().map(|f| f.name.as_str()).collect();
+        format!(
+            "no floor is named {name:?}: the level has {}",
+            names.join(", ")
+        )
+    })?;
+    Ok((floors, i))
 }
 
 fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
@@ -264,6 +301,54 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
             if let Some(g) = grid {
                 level.grid = *g;
             }
+        }
+        // These write down the floors found from the rooms first, so the
+        // others stay as they are.
+        Command::AddFloor { name, y } => {
+            let floors = Floors::of(level);
+            let y = round(y.unwrap_or_else(|| floors.next_up(level)));
+            let name = if name.is_empty() {
+                floors.new_name(y)
+            } else {
+                name.clone()
+            };
+            level.floors = floors.list().to_vec();
+            level.floors.push(Floor { name, y });
+            level.floors.sort_by(|a, b| a.y.total_cmp(&b.y));
+        }
+        Command::SetFloor { name, to, y } => {
+            let (floors, i) = floor_index(level, name)?;
+            level.floors = floors.list().to_vec();
+            if let Some(to) = to {
+                level.floors[i].name = to.clone();
+            }
+            if let Some(y) = y {
+                let y = round(*y);
+                let by = y - level.floors[i].y;
+                level.floors[i].y = y;
+                let on_it: Vec<bool> = level
+                    .pieces
+                    .iter()
+                    .map(|p| floors.of_piece(level, p) == i)
+                    .collect();
+                for (p, on_it) in level.pieces.iter_mut().zip(on_it) {
+                    // Openings go with their room.
+                    if on_it && by != 0.0 && p.position().is_some() {
+                        p.translate([0.0, by, 0.0]);
+                        p.round_height();
+                        out.changed.push(p.name().to_string());
+                    }
+                }
+                level.floors.sort_by(|a, b| a.y.total_cmp(&b.y));
+            }
+        }
+        Command::RemoveFloor { name } => {
+            let (floors, i) = floor_index(level, name)?;
+            level.floors = floors.list().to_vec();
+            if level.floors.len() == 1 {
+                bail!("{name} is the only floor: a level has at least one");
+            }
+            level.floors.remove(i);
         }
     }
     Ok(out)

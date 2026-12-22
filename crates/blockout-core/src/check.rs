@@ -655,60 +655,88 @@ fn graph(level: &Level, f: &Field) -> Graph {
         }
     }
 
-    // Running jumps across gaps, from the edges of floors.
-    let max_reach = p.jump_reach(-MAX_JUMP_DROP).unwrap_or(0.0);
-    let r = (max_reach / f.cell).ceil() as isize;
-    for (a, na) in nodes.iter().enumerate() {
-        if !edge[a] {
-            continue;
-        }
-        let ca = f.center(na.ix, na.iz);
-        for dz in -r..=r {
-            for dx in -r..=r {
-                if dx.abs() <= 1 && dz.abs() <= 1 {
+    // Running jumps across gaps, from the edges of floors. This is nearly all
+    // of the check's work, so the edges are shared out between threads.
+    let hops = hops(p, f.cell);
+    let jumps_from = |a: u32, out: &mut Vec<(u32, Link)>| {
+        let na = &nodes[a as usize];
+        for hop in &hops {
+            let (bx, bz) = (na.ix as isize + hop.dx, na.iz as isize + hop.dz);
+            // The highest landing in that column the jump reaches.
+            let mut best: Option<u32> = None;
+            for &b in col_nodes(bx, bz) {
+                let nb = &nodes[b as usize];
+                let dy = nb.y - na.y;
+                if dy < -MAX_JUMP_DROP || dy > p.jump {
                     continue;
                 }
-                let d = Vec2::new(dx as f32, dz as f32).length() * f.cell;
-                if d > max_reach {
+                // Short of the full distance: players rarely jump from
+                // the very edge.
+                let Some(reach) = p.jump_reach(dy) else {
+                    continue;
+                };
+                if hop.d > reach * 0.92 {
                     continue;
                 }
-                let (bx, bz) = (na.ix as isize + dx, na.iz as isize + dz);
-                // The highest landing in that column the jump reaches.
-                let mut best: Option<u32> = None;
-                for &b in col_nodes(bx, bz) {
-                    let nb = &nodes[b as usize];
-                    let dy = nb.y - na.y;
-                    if dy < -MAX_JUMP_DROP || dy > p.jump {
-                        continue;
-                    }
-                    // Short of the full distance: players rarely jump from
-                    // the very edge.
-                    let Some(reach) = p.jump_reach(dy) else {
-                        continue;
-                    };
-                    if d > reach * 0.92 {
-                        continue;
-                    }
-                    if best.is_none_or(|o| nodes[o as usize].y < nb.y) {
-                        best = Some(b);
-                    }
+                if best.is_none_or(|o| nodes[o as usize].y < nb.y) {
+                    best = Some(b);
                 }
-                let Some(b) = best else { continue };
-                let nb = nodes[b as usize];
-                // Only worth it when walking does not already connect them.
-                if (nb.y - na.y).abs() <= p.step && !gap_between(f, na, &nb, p.step) {
-                    continue;
-                }
-                if !arc_clear(f, level, na, &nb, ca, f.center(nb.ix, nb.iz)) {
-                    continue;
-                }
-                links[a].push(Link {
-                    to: b,
-                    cost: d / p.run + 2.0 * p.jump_speed() / p.gravity,
-                    jump: true,
-                });
             }
+            let Some(b) = best else { continue };
+            let nb = &nodes[b as usize];
+            // Only worth it when walking does not already connect them.
+            if (nb.y - na.y).abs() <= p.step && !gap_between(f, na, nb, hop, p.step) {
+                continue;
+            }
+            if !arc_clear(f, level, na, nb, hop) {
+                continue;
+            }
+            let link = Link {
+                to: b,
+                cost: hop.d / p.run + 2.0 * p.jump_speed() / p.gravity,
+                jump: true,
+            };
+            out.push((a, link));
         }
+    };
+    let edges: Vec<u32> = (0..nodes.len() as u32)
+        .filter(|&a| edge[a as usize])
+        .collect();
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(8);
+    // Small parts, taken as threads come free: some places have far more
+    // jumps to try than others.
+    let parts: Vec<&[u32]> = edges.chunks(32).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(part) = parts.get(i) else {
+                return done;
+            };
+            let mut found = Vec::new();
+            for &a in *part {
+                jumps_from(a, &mut found);
+            }
+            done.push((i, found));
+        }
+    };
+    let mut found = std::thread::scope(|s| {
+        let others: Vec<_> = (1..threads.min(parts.len()))
+            .map(|_| s.spawn(work))
+            .collect();
+        let mut found = work();
+        for t in others {
+            found.extend(t.join().expect("the jump search does not panic"));
+        }
+        found
+    });
+    // Back in order, so a level always gets the same report.
+    found.sort_by_key(|(i, _)| *i);
+    for (a, link) in found.into_iter().flat_map(|(_, links)| links) {
+        links[a as usize].push(link);
     }
     // How many walking steps each node is from an edge (up to EDGE_CELLS).
     const EDGE_CELLS: u32 = 4;
@@ -747,35 +775,70 @@ fn graph(level: &Level, f: &Field) -> Graph {
     }
 }
 
+/// A jump from one column to another, some columns away.
+struct Hop {
+    dx: isize,
+    dz: isize,
+    /// How far it is, in metres.
+    d: f32,
+    /// The columns under the straight line between the two, relative to the
+    /// first, each with how far along it is (0 to 1).
+    path: Vec<(isize, isize, f32)>,
+}
+
+/// Every jump the player could make on this grid, however far down it goes.
+fn hops(p: &crate::level::Player, cell: f32) -> Vec<Hop> {
+    let max_reach = p.jump_reach(-MAX_JUMP_DROP).unwrap_or(0.0);
+    let r = (max_reach / cell).ceil() as isize;
+    let mut out = Vec::new();
+    for dz in -r..=r {
+        for dx in -r..=r {
+            if dx.abs() <= 1 && dz.abs() <= 1 {
+                continue;
+            }
+            let along = Vec2::new(dx as f32, dz as f32);
+            let d = along.length() * cell;
+            if d > max_reach {
+                continue;
+            }
+            // Two looks per column width.
+            let n = (along.length() * 2.0).ceil() as usize;
+            let path = (1..n)
+                .map(|i| {
+                    let t = i as f32 / n as f32;
+                    let at = (along * t + 0.5).floor();
+                    (at.x as isize, at.y as isize, t)
+                })
+                .collect();
+            out.push(Hop { dx, dz, d, path });
+        }
+    }
+    out
+}
+
 /// There is no floor to walk on somewhere on the straight line between two
 /// places at about the same height.
-fn gap_between(f: &Field, a: &Node, b: &Node, step: f32) -> bool {
-    let (ca, cb) = (f.center(a.ix, a.iz), f.center(b.ix, b.iz));
-    let n = ((cb - ca).length() / (f.cell * 0.5)).ceil() as usize;
-    (1..n).any(|i| {
-        let p = ca.lerp(cb, i as f32 / n as f32);
-        let (ix, iz) = f.index_of(p.x, p.y);
-        let y = a.y + (b.y - a.y) * i as f32 / n as f32;
-        !f.col(ix, iz)
+fn gap_between(f: &Field, a: &Node, b: &Node, hop: &Hop, step: f32) -> bool {
+    hop.path.iter().any(|&(dx, dz, t)| {
+        let y = a.y + (b.y - a.y) * t;
+        !f.col(a.ix as isize + dx, a.iz as isize + dz)
             .is_some_and(|c| c.iter().any(|s| s.standable && (s.y1 - y).abs() <= step))
     })
 }
 
 /// A jump from `a` to `b` does not pass through anything solid.
-fn arc_clear(f: &Field, level: &Level, a: &Node, b: &Node, ca: Vec2, cb: Vec2) -> bool {
+fn arc_clear(f: &Field, level: &Level, a: &Node, b: &Node, hop: &Hop) -> bool {
     let p = &level.player;
     let apex = (a.y + p.jump - a.y.max(b.y)).max(0.0) * 0.8;
-    let n = ((cb - ca).length() / (f.cell * 0.5)).ceil() as usize;
-    for i in 1..n {
-        let t = i as f32 / n as f32;
-        let pos = ca.lerp(cb, t);
+    hop.path.iter().all(|&(dx, dz, t)| {
         let feet = a.y + (b.y - a.y) * t + apex * 4.0 * t * (1.0 - t);
-        let (ix, iz) = f.index_of(pos.x, pos.y);
-        if f.blocked(ix, iz, feet + 0.05, feet + p.height * 0.9) {
-            return false;
-        }
-    }
-    true
+        !f.blocked(
+            a.ix as isize + dx,
+            a.iz as isize + dz,
+            feet + 0.05,
+            feet + p.height * 0.9,
+        )
+    })
 }
 
 #[derive(PartialEq)]
@@ -1049,7 +1112,7 @@ fn route(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::level::{Block, Dir, Marker, Opening, Preset, Room, Stairs};
+    use crate::level::{Block, Cut, Dir, Marker, Opening, Preset, Room, Stairs};
 
     fn base() -> Level {
         let mut l = Level::new("t", Preset::Fps);
@@ -1230,5 +1293,42 @@ mod tests {
                 .iter()
                 .any(|p| p.check == "marker" && p.pieces.contains(&"enemy".to_string()))
         );
+    }
+
+    #[test]
+    fn the_floor_over_a_ceiling_is_a_place_to_stand() {
+        let mut l = Level::new("two floors", Preset::Fps);
+        for (name, y) in [("down", 0.0), ("up", 3.7)] {
+            l.pieces.push(Piece::Room(Room {
+                name: name.into(),
+                y,
+                w: 12.0,
+                d: 10.0,
+                ceiling: name == "down",
+                ..Room::default()
+            }));
+        }
+        l.pieces.push(Piece::Stairs(Stairs {
+            name: "stairs".into(),
+            x: -4.0,
+            w: 2.0,
+            d: 6.0,
+            h: 3.7,
+            ..Stairs::default()
+        }));
+        l.pieces.push(Piece::Cut(Cut {
+            name: "well".into(),
+            x: -4.0,
+            y: 3.3,
+            w: 2.0,
+            d: 6.0,
+            h: 0.6,
+            ..Cut::default()
+        }));
+        l.pieces
+            .push(marker("start", MarkerType::Start, 3.0, 0.0, 3.0));
+        l.pieces
+            .push(marker("goal", MarkerType::Goal, 3.0, 3.7, 3.0));
+        assert_eq!(reach_errors(&l), Vec::<String>::new());
     }
 }

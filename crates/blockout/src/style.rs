@@ -1,6 +1,7 @@
 //! The app's look: the theme's colours, and the few the panels and the plan
 //! view add to them.
 
+use blockout_core::level::MarkerType;
 use dg_ui::egui_theme::{self, mix};
 use egui::Color32;
 
@@ -80,6 +81,14 @@ pub fn look(ctx: &egui::Context) -> Look {
             mix(sky, c.text, 0.09)
         },
     }
+}
+
+/// The marker's colour as text: darker on a light theme, lighter on a dark
+/// one.
+pub fn marker_color(m: MarkerType, dark: bool) -> Color32 {
+    let to = |v: f32| if dark { 90.0 + v * 165.0 } else { v * 200.0 };
+    let [r, g, b] = m.color().map(|v| to(v) as u8);
+    Color32::from_rgb(r, g, b)
 }
 
 /// A little more room between things than egui gives.

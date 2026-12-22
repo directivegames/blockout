@@ -2,6 +2,7 @@
 //! Each test skips itself when no GPU (or software stand-in) opens.
 
 use blockout_core::level::{Level, Piece};
+use blockout_core::settings::Settings;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
 use glam::Vec2;
 
@@ -201,7 +202,7 @@ fn dragging_a_piece_moves_it_on_the_grid_as_one_undo_step() {
 }
 
 #[test]
-fn the_room_tool_draws_a_room_and_the_checks_rerun() {
+fn the_room_tool_draws_a_room_and_a_build_checks_it() {
     let Some(mut rig) = Rig::new(demo(), None) else {
         return;
     };
@@ -225,6 +226,7 @@ fn the_room_tool_draws_a_room_and_the_checks_rerun() {
     assert_eq!((r.w, r.d, r.x, r.z), (6.0, 8.0, 23.0, -16.0));
     assert_eq!(rig.ed().tool, Tool::Select);
     // The checks know about it: a room nobody can walk into.
+    rig.ed().finish_checks();
     assert!(rig.ed().report.stats.reachable < 1.0);
 }
 
@@ -264,6 +266,22 @@ fn playing_walks_forward_and_leaves_a_trail() {
     assert!(rig.frame.s.play.is_none(), "Esc stops play mode");
     assert_eq!(rig.ed().trails.len(), 1);
     assert!(rig.ed().trails[0].len() > 5);
+}
+
+#[test]
+fn m_hides_and_shows_the_map_while_playing_and_is_remembered() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    rig.frame.s.keep_settings(file.clone());
+    rig.tap(Key::P);
+    assert!(rig.frame.s.settings.show_map, "on until it is turned off");
+    rig.tap(Key::M);
+    assert!(!Settings::load(&file).show_map);
+    rig.tap(Key::M);
+    assert!(Settings::load(&file).show_map);
 }
 
 #[test]
@@ -339,4 +357,398 @@ fn the_open_theme_list_has_the_arrow_keys_and_the_title_bar_follows_it() {
     assert!(rig.ed().selection.iter().any(|n| n == "cover_1"));
     rig.tap(Key::ArrowLeft);
     assert_ne!(position(rig.ed(), "cover_1"), before, "and now it does");
+}
+
+#[test]
+fn dragging_the_bar_between_the_views_resizes_them_and_is_remembered() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    rig.frame.s.keep_settings(file.clone());
+    rig.ed().layout = Layout::Split;
+    rig.step(2);
+    let plan = |rig: &mut Rig| rig.ed().plan_rect.unwrap();
+    let before = plan(&mut rig);
+    let bar = before.left_center() - vec2(3.0, 0.0);
+    rig.drag(bar, bar - vec2(150.0, 0.0));
+    let after = plan(&mut rig);
+    assert!((before.left() - after.left() - 150.0).abs() < 1.0);
+    assert_eq!(before.right(), after.right());
+    let kept = Settings::load(&file).split;
+    assert!(kept < 0.5 && kept == rig.frame.s.settings.split, "{kept}");
+
+    // It stops before either view is gone.
+    let bar = after.left_center() - vec2(3.0, 0.0);
+    rig.drag(bar, bar - vec2(900.0, 0.0));
+    assert!(plan(&mut rig).left() > before.left() - before.width());
+    let bar = plan(&mut rig).left_center() - vec2(3.0, 0.0);
+    rig.click(bar);
+    rig.click(bar);
+    assert!((plan(&mut rig).left() - before.left()).abs() < 1.0);
+    // The level was not touched by any of it.
+    assert!(rig.ed().selection.is_empty() && !rig.ed().dirty());
+}
+
+#[test]
+fn f3_hides_and_shows_the_fps_and_is_remembered() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    rig.frame.s.keep_settings(file.clone());
+    assert!(rig.frame.s.settings.show_fps, "on until it is turned off");
+    rig.tap(Key::F3);
+    assert!(!Settings::load(&file).show_fps);
+    rig.tap(Key::P);
+    rig.tap(Key::F3);
+    assert!(rig.frame.s.play.is_some(), "it works while playing too");
+    assert!(Settings::load(&file).show_fps);
+}
+
+#[test]
+fn the_checks_wait_for_ctrl_b() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let build = |rig: &mut Rig| {
+        rig.mods = Modifiers::COMMAND;
+        rig.tap(Key::B);
+        rig.mods = Modifiers::NONE;
+        for _ in 0..2000 {
+            if !rig.ed().checks_old {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rig.step(1);
+        }
+    };
+    assert!(rig.ed().report.route.is_some());
+    assert!(!rig.ed().checks_old, "a level just opened is checked");
+    rig.ed().select(Some("goal"), false);
+    rig.tap(Key::Delete);
+    let shapes = rig.ed().scene_version;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    rig.step(3);
+    assert!(rig.ed().checks_old && rig.ed().report.route.is_some());
+    build(&mut rig);
+    assert!(!rig.ed().checks_old && rig.ed().report.route.is_none());
+    assert!(rig.ed().scene_version > shapes, "the 3D view shows them");
+    assert_eq!(rig.ed().tool, Tool::Select, "B alone is the block tool");
+
+    // The banner over the views builds too, and goes away.
+    rig.ed().select(Some("cover_1"), false);
+    rig.tap(Key::ArrowRight);
+    let banner = rig.ed().plan_rect.unwrap().center_top() + vec2(0.0, 15.0);
+    rig.click(banner);
+    assert_eq!(rig.ed().selection, ["cover_1"], "the plan is under it");
+    rig.ed().finish_checks();
+    let now = position(rig.ed(), "cover_1");
+    rig.click(banner);
+    assert_ne!(rig.ed().selection, ["cover_1"], "the plan has the clicks");
+    assert_eq!(position(rig.ed(), "cover_1"), now);
+
+    rig.ed().seal();
+    // Taking a change back makes the old results right again.
+    rig.ed().select(Some("cover_1"), false);
+    rig.tap(Key::ArrowRight);
+    assert!(rig.ed().checks_old);
+    rig.ed().undo();
+    assert!(!rig.ed().checks_old);
+}
+
+#[test]
+fn a_build_asked_for_while_the_checks_run_checks_the_last_change() {
+    let mut ed = Editor::new(demo(), None);
+    ed.select(Some("cover_1"), false);
+    ed.nudge([0.25, 0.0, 0.0]);
+    ed.build_checks();
+    // The second change comes long before the checks of the first are done.
+    ed.select(Some("goal"), false);
+    ed.delete_selection();
+    assert!(ed.report.route.is_some(), "the old report stays until then");
+    ed.finish_checks();
+    assert!(ed.report.route.is_none(), "the last change counts");
+    assert!(!ed.checks_old);
+}
+
+/// Two rooms on top of each other, with stairs between them.
+fn two_floors() -> Level {
+    let text = r#"{"format":"blockout/1","name":"Two floors","pieces":[
+        {"kind":"room","name":"down","w":12,"d":10,"h":3.5,"ceiling":true},
+        {"kind":"room","name":"up","y":3.7,"w":12,"d":10,"h":3.5},
+        {"kind":"stairs","name":"stairs","x":-4,"w":2,"d":6,"h":3.7},
+        {"kind":"cut","name":"well","x":-4,"y":3.3,"w":2,"d":6,"h":0.6},
+        {"kind":"block","name":"crate","x":2,"z":1},
+        {"kind":"marker","name":"start","marker":"start","x":3,"z":3},
+        {"kind":"marker","name":"goal","marker":"goal","x":3,"y":3.7,"z":3}]}"#;
+    Level::from_json(text).unwrap()
+}
+
+/// The name of the floor on screen.
+fn floor(rig: &mut Rig) -> Option<String> {
+    let ed = rig.ed();
+    ed.floor_shown().map(|f| ed.floors.list()[f].name.clone())
+}
+
+#[test]
+fn page_up_and_down_go_to_the_next_floor_and_new_pieces_go_there() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"), "the start's");
+    rig.tap(Key::PageDown);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"), "the lowest");
+    rig.tap(Key::PageUp);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+    // The crate is on the floor below: a click there gets the room.
+    let at = rig.plan(2.0, 1.0);
+    rig.click(at);
+    assert_eq!(rig.ed().selection, ["up"]);
+    for (tool, kind) in [(Tool::Room, "room"), (Tool::Pillar, "pillar")] {
+        rig.ed().tool = tool;
+        let at = rig.plan(2.0, 1.0);
+        rig.click(at);
+        let name = rig.ed().selection[0].clone();
+        assert_eq!(rig.ed().level.get(&name).unwrap().kind(), kind);
+        assert_eq!(position(rig.ed(), &name)[1], 3.7);
+    }
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+}
+
+#[test]
+fn selecting_or_moving_a_piece_to_another_floor_goes_there_too() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    rig.ed().select(Some("goal"), false);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+    rig.ed().select_all(vec!["crate".into()]);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"));
+    rig.ed().nudge([0.0, 3.7, 0.0]);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+    rig.ed().undo();
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"));
+    // Going to another floor by hand lets go of the piece.
+    rig.ed().show_floor(Some(1));
+    assert!(rig.ed().selection.is_empty());
+    rig.step(2);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+}
+
+#[test]
+fn the_tree_goes_where_it_is_clicked_and_the_arrow_keys_walk_it() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    let text = |rig: &mut Rig| rig.frame.s.tree.text(&rig.frame.s.ed);
+    let all = [
+        "Floors",
+        "  Upper",
+        "    up",
+        "    well",
+        "    goal",
+        "  Ground",
+        "    down",
+        "    stairs",
+        "    crate",
+        "    start",
+    ];
+    assert_eq!(text(&mut rig), all);
+    // Lines are 22 points high and end at the bottom of the header.
+    let place = rig.frame.s.tree.place();
+    let line = |i: usize| Pos2::new(place.left() + 110.0, place.top() + 45.0 + 22.0 * i as f32);
+    rig.click(line(4));
+    assert_eq!(rig.ed().selection, ["goal"]);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"), "it goes there");
+
+    // Down to the next floor, and into it: nothing is nudged.
+    let before = rig.ed().level.clone();
+    rig.tap(Key::ArrowDown);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"));
+    assert!(rig.ed().selection.is_empty());
+    rig.tap(Key::ArrowDown);
+    assert_eq!(rig.ed().selection, ["down"]);
+    // Left goes to the floor, and closes it; right opens it again.
+    rig.tap(Key::ArrowLeft);
+    rig.tap(Key::ArrowLeft);
+    assert_eq!(text(&mut rig).last().unwrap(), "  Ground");
+    rig.tap(Key::ArrowRight);
+    assert_eq!(text(&mut rig), all);
+    rig.tap(Key::Home);
+    assert_eq!(floor(&mut rig), None, "all floors");
+    assert_eq!(rig.ed().level, before);
+
+    // After a click in the plan the arrows nudge again.
+    rig.ed().show_floor(Some(0));
+    rig.step(1);
+    let at = rig.plan(2.0, 1.0);
+    rig.click(at);
+    assert_eq!(rig.ed().selection, ["crate"]);
+    rig.tap(Key::ArrowRight);
+    assert_eq!(position(rig.ed(), "crate")[0], 2.25);
+}
+
+#[test]
+fn the_menus_work_without_a_mouse() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let tap_alt = |rig: &mut Rig| {
+        for mods in [Modifiers::ALT, Modifiers::NONE] {
+            rig.mods = mods;
+            rig.step(1);
+        }
+        rig.step(1);
+    };
+    let menu_open = |rig: &Rig| egui::Popup::is_any_open(&rig.frame.ctx);
+    rig.ed().select(Some("cover_1"), false);
+    let before = rig.ed().level.clone();
+
+    // Alt, right to View, down to "3D only".
+    tap_alt(&mut rig);
+    assert!(menu_open(&rig));
+    for key in [Key::ArrowRight, Key::ArrowRight, Key::ArrowDown, Key::Enter] {
+        rig.tap(key);
+    }
+    rig.step(1);
+    assert!(!menu_open(&rig));
+    assert_eq!(rig.ed().layout, Layout::ThreeD);
+
+    // Left from the first menu goes round to the last one, up to its end.
+    rig.tap(Key::F10);
+    for key in [Key::ArrowLeft, Key::ArrowLeft, Key::ArrowUp] {
+        rig.tap(key);
+    }
+    rig.actions.clear();
+    rig.tap(Key::Enter);
+    rig.step(2);
+    assert!(rig.frame.s.play.is_some(), "Play from Camera");
+    rig.tap(Key::Escape);
+
+    // Alt+E opens Edit. Esc closes it and leaves the selection alone.
+    rig.mods = Modifiers::ALT;
+    rig.tap(Key::E);
+    rig.mods = Modifiers::NONE;
+    rig.step(2);
+    assert!(menu_open(&rig));
+    rig.tap(Key::P);
+    assert!(rig.frame.s.play.is_none(), "the level's keys are off");
+    rig.tap(Key::Escape);
+    rig.step(1);
+    assert!(!menu_open(&rig));
+    assert_eq!(rig.ed().selection, ["cover_1"]);
+    assert_eq!(rig.ed().level, before, "the arrows moved nothing");
+    rig.tap(Key::ArrowRight);
+    assert_ne!(rig.ed().level, before, "and now they do");
+
+    // The theme list takes over from the menu that opens it.
+    rig.tap(Key::F10);
+    for key in [
+        Key::ArrowRight,
+        Key::ArrowRight,
+        Key::End,
+        Key::ArrowUp,
+        Key::ArrowUp,
+    ] {
+        rig.tap(key);
+    }
+    rig.tap(Key::Enter);
+    rig.step(2);
+    assert!(rig.frame.s.themes.is_open());
+    rig.tap(Key::Escape);
+
+    // Alt with a click is not a tap.
+    rig.mods = Modifiers::ALT;
+    rig.click(Pos2::new(700.0, 500.0));
+    rig.mods = Modifiers::NONE;
+    rig.step(2);
+    assert!(!menu_open(&rig));
+}
+
+#[test]
+fn the_mouse_goes_from_an_open_menu_to_the_next() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    rig.click(Pos2::new(18.0, 12.0));
+    let menus = |rig: &Rig| rig.frame.s.menu_keys.open_menu(&rig.frame.ctx);
+    assert_eq!(menus(&rig), Some("File"));
+    rig.events.push(Event::PointerMoved(Pos2::new(88.0, 12.0)));
+    rig.step(3);
+    assert_eq!(menus(&rig), Some("View"));
+    // The mouse resting there does not undo what the keys do.
+    rig.tap(Key::ArrowRight);
+    rig.step(3);
+    assert_eq!(menus(&rig), Some("Play"));
+}
+
+#[test]
+fn selecting_a_piece_opens_its_floor_in_the_tree() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    let line = |rig: &Rig, i: usize, x: f32| {
+        let place = rig.frame.s.tree.place();
+        Pos2::new(place.left() + x, place.top() + 45.0 + 22.0 * i as f32)
+    };
+    let len = |rig: &Rig| rig.frame.s.tree.text(&rig.frame.s.ed).len();
+    // The triangle closes a floor without going to it.
+    let at = line(&rig, 1, 32.0);
+    rig.click(at);
+    assert_eq!(len(&rig), 7);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"));
+    rig.ed().select(Some("goal"), false);
+    rig.step(2);
+    assert_eq!(len(&rig), 10);
+}
+
+#[test]
+fn delete_in_the_tree_takes_away_a_floor_alone_or_with_its_pieces() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    let place = rig.frame.s.tree.place();
+    rig.click(place.left_top() + vec2(110.0, 45.0 + 22.0));
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+    rig.tap(Key::Delete);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"));
+    assert_eq!(rig.ed().floors.list().len(), 1);
+    assert_eq!(rig.ed().level.pieces.len(), 7, "the pieces stay");
+    rig.tap(Key::Delete);
+    assert_eq!(rig.ed().floors.list().len(), 1, "the last floor stays");
+    rig.ed().undo();
+    rig.ed().remove_floor(1, true);
+    assert_eq!(rig.ed().floors.list().len(), 1);
+    assert_eq!(rig.ed().level.pieces.len(), 4);
+    rig.ed().undo();
+    assert_eq!(rig.ed().level, two_floors(), "one undo step");
+}
+
+#[test]
+fn clicking_the_side_view_goes_to_that_floor() {
+    let Some(mut rig) = Rig::new(two_floors(), None) else {
+        return;
+    };
+    let strip = rig.ed().plan_rect.unwrap();
+    let upper = Pos2::new(strip.center().x, strip.bottom() + 45.0);
+    rig.click(upper);
+    assert_eq!(floor(&mut rig).as_deref(), Some("Upper"));
+    rig.click(upper + vec2(0.0, 60.0));
+    assert_eq!(floor(&mut rig).as_deref(), Some("Ground"));
+}
+
+#[test]
+fn an_added_floor_is_shown_and_undo_takes_it_away() {
+    let mut ed = Editor::new(two_floors(), None);
+    let shown = |ed: &Editor| ed.floors.list()[ed.floor_shown().unwrap()].clone();
+    ed.add_floor(None);
+    assert_eq!((shown(&ed).name.as_str(), shown(&ed).y), ("Upper 2", 7.4));
+    ed.add_floor(Some(ed.floors.next_down()));
+    assert_eq!((shown(&ed).name.as_str(), shown(&ed).y), ("Basement", -3.7));
+    ed.undo();
+    assert_eq!(shown(&ed).name, "Ground", "the nearest one left");
+    assert!(!ed.checks_old, "empty floors change nothing for the player");
 }

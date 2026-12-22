@@ -12,6 +12,7 @@
 pub mod check;
 pub mod command;
 pub mod describe;
+pub mod floor;
 pub mod geom;
 pub mod gltf;
 pub mod level;
@@ -23,6 +24,7 @@ use std::path::PathBuf;
 pub use check::{Problem, Report, Severity, check};
 pub use command::{Applied, Command, History, apply, apply_all};
 pub use describe::describe;
+pub use floor::{Floor, Floors};
 pub use geom::{Built, Shape, Solid, build};
 pub use level::{Level, Piece, Player, Preset, Role};
 

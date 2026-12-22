@@ -9,6 +9,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
 - `crates/blockout-core`: no UI and no GPU.
   - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
   - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
+  - `floor.rs`: the floors (storeys) of a level, and which one a piece is on.
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out.
   - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
   - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
@@ -16,8 +17,8 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
 - `crates/blockout-sim`: player movement with Rapier (`Sim`), and the headless player that runs a route (`play_route`).
 - `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
 - `crates/blockout`: the app.
-  - `editor.rs`: the open level, selection, undo, saving, reloading when the file changes on disk.
-  - `ui.rs`: the panels and keys. `plan_view.rs`: the top view and its tools. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode.
+  - `editor.rs`: the open level, selection, undo, saving, reloading when the file changes on disk. The checks run only when asked (`build_checks`, the Build button), on their own thread; `checks_old` says the level changed since. `finish_checks` runs them and waits, in tests.
+  - `ui.rs`: the panels and keys. `tree.rs`: the floors and pieces at the left. `icons.rs`: their icons. `menu_keys.rs`: the menus by keyboard. `plan_view.rs`: the top view and its tools. `side_view.rs`: the floors from the side. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode. `minimap.rs`: its map. `perf.rs`: the FPS counter.
   - `frame.rs`: one frame (egui, then the 3D view under it). `app.rs`: the window. `tests.rs`: the app driven by made-up mouse and keys.
 - `app-spec.rs`: the app as the updater and the packager know it (`dg-update` and `dg-dist` from [dg-app-kit](https://github.com/directivegames/dg-app-kit)).
 - `xtask`: `cargo xtask dist` builds the installer for this platform in `target/dist`.
@@ -46,7 +47,7 @@ To see the app without a person at the screen, draw it into an image:
 cargo run -p blockout -- examples/demo.blockout.json --screenshot target/shot.png
 ```
 
-`--layout split|3d|plan`, `--select <piece>`, `--play` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
+`--layout split|3d|plan`, `--select <piece>`, `--floor <name>`, `--play` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
 
 ## Rules
 

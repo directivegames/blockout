@@ -38,7 +38,7 @@ pub struct Play {
     pub checkpoints: Vec<String>,
     /// A message shown for a few seconds, and when it was set.
     pub message: Option<(String, f32)>,
-    goals: Vec<(String, Vec3)>,
+    pub goals: Vec<(String, Vec3)>,
     checkpoint_spots: Vec<(String, Vec3, f32)>,
 }
 
@@ -158,7 +158,7 @@ impl Play {
     }
 
     pub fn camera(&self, level: &Level) -> Camera {
-        let s = self.state();
+        let s = self.sim.drawn();
         let eye = s.eye(&level.player);
         let mut cam = Camera {
             eye,
@@ -184,7 +184,7 @@ impl Play {
         if !self.third_person {
             return Vec::new();
         }
-        let s = self.state();
+        let s = self.sim.drawn();
         let p = &level.player;
         let h = if s.crouched { p.height * 0.6 } else { p.height };
         let r = p.radius;

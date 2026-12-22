@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use blockout_core::settings::Settings;
 use blockout_render::gpu::{self, Gpu};
 use dg_ui::egui_update::UpdateStatus;
 use winit::application::ApplicationHandler;
@@ -107,7 +108,8 @@ impl App {
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
-            desired_maximum_frame_latency: 2,
+            // One frame waiting at most: what is drawn follows the mouse closely.
+            desired_maximum_frame_latency: 1,
             alpha_mode: caps.alpha_modes[0],
             view_formats: vec![],
             color_space: Default::default(),
@@ -119,6 +121,7 @@ impl App {
         // line changes.
         let updates = UpdateStatus::new(&crate::SPEC, "Blockout", &frame.ctx);
         frame.s.updates = Some(updates);
+        frame.s.keep_settings(Settings::default_file());
         let egui_state = egui_winit::State::new(
             frame.ctx.clone(),
             egui::ViewportId::ROOT,

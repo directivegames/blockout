@@ -14,6 +14,7 @@ use tiny_skia::{
 };
 
 use crate::check::{Report, Severity};
+use crate::floor::Floors;
 use crate::geom::{Aabb, Shape, build, piece_bounds};
 use crate::level::{Dir, Level, MarkerType, Piece};
 
@@ -26,6 +27,8 @@ pub struct PlanOptions<'a> {
     /// Draw only shapes whose bottom is below this height (a floor plan of
     /// one storey: pass the storey's floor height plus about 1.5 m).
     pub cut: Option<f32>,
+    /// Draw only this floor, by name, with the outlines of the one below.
+    pub floor: Option<&'a str>,
     /// Write piece names.
     pub labels: bool,
     /// Check results to draw: reach, the route, numbered problems.
@@ -42,6 +45,7 @@ impl Default for PlanOptions<'_> {
             width: 0,
             height: 0,
             cut: None,
+            floor: None,
             labels: true,
             report: None,
             highlight: &[],
@@ -165,6 +169,21 @@ pub fn diff_png(old: &Level, new: &Level, opts: &PlanOptions) -> Result<Vec<u8>>
 }
 
 fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result<(Pixmap, Frame)> {
+    let floors = Floors::of(level);
+    let floor = match opts.floor {
+        Some(name) => Some(floors.find(name).ok_or_else(|| {
+            let names: Vec<&str> = floors.list().iter().map(|f| f.name.as_str()).collect();
+            anyhow!(
+                "no floor is named {name:?}: the level has {}",
+                names.join(", ")
+            )
+        })?),
+        None => None,
+    };
+    let height_shown = |y: f32| floor.is_none_or(|f| floors.at(y) == f);
+    let piece_shown = |p: &Piece| floor.is_none_or(|f| floors.of_piece(level, p) == f);
+    // A line between floors shows on both.
+    let line_shown = |a: [f32; 3], b: [f32; 3]| height_shown(a[1]) || height_shown(b[1]);
     let mut bounds = level_bounds(level);
     if let Some(old) = old {
         bounds = bounds.union(&level_bounds(old));
@@ -185,12 +204,28 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
         .solids
         .iter()
         .filter(|s| opts.cut.is_none_or(|c| s.shape.bounds().min.y < c))
+        .filter(|s| floor.is_none_or(|f| floors.of_solid(level, s) == Some(f)))
         .collect();
     solids.sort_by(|a, b| a.shape.bounds().max.y.total_cmp(&b.shape.bounds().max.y));
     let (ylo, yhi) = solids.iter().fold((f32::MAX, f32::MIN), |(lo, hi), s| {
         let b = s.shape.bounds();
         (lo.min(b.max.y), hi.max(b.max.y))
     });
+    if let Some(below) = floor.and_then(|f| f.checked_sub(1)) {
+        for p in &level.pieces {
+            if floors.of_piece(level, p) == below
+                && matches!(
+                    p,
+                    Piece::Room(_) | Piece::Block(_) | Piece::Stairs(_) | Piece::Ramp(_)
+                )
+                && let Some(b) = piece_bounds(level, p)
+            {
+                let (x0, y0) = frame.px(b.min.x, b.min.z);
+                let (x1, y1) = frame.px(b.max.x, b.max.z);
+                d.rect_stroke_px(x0, y0, x1, y1, [0.45, 0.5, 0.56, 0.6], 1.25);
+            }
+        }
+    }
     let faded = old.is_some();
     for s in &solids {
         let b = s.shape.bounds();
@@ -219,7 +254,7 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
     if let Some(r) = opts.report {
         let half = r.cell / 2.0;
         for (p, ok) in &r.cells {
-            if opts.cut.is_some_and(|c| p[1] >= c) {
+            if opts.cut.is_some_and(|c| p[1] >= c) || !height_shown(p[1]) {
                 continue;
             }
             let col = if *ok {
@@ -234,6 +269,7 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
     // Openings: a light bar across the gap.
     for p in &level.pieces {
         if let Piece::Opening(o) = p
+            && piece_shown(p)
             && let Some(b) = piece_bounds(level, p)
         {
             let window = o.sill > level.player.step;
@@ -256,20 +292,27 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
     if let Some(r) = opts.report
         && let Some(route) = &r.route
     {
-        let pts: Vec<(f32, f32)> = route.points.iter().map(|p| frame.px(p[0], p[2])).collect();
-        d.polyline(&pts, [0.0, 0.55, 0.85, 0.95], 3.5);
+        for part in shown_parts(&route.points, line_shown) {
+            let pts: Vec<(f32, f32)> = part.iter().map(|p| frame.px(p[0], p[2])).collect();
+            d.polyline(&pts, [0.0, 0.55, 0.85, 0.95], 3.5);
+        }
     }
 
     for trail in opts.trails {
-        let pts: Vec<(f32, f32)> = trail.iter().map(|p| frame.px(p[0], p[2])).collect();
-        d.polyline(&pts, [0.85, 0.1, 0.75, 0.9], 2.5);
-        if let Some(&(x, y)) = pts.last() {
+        for part in shown_parts(trail, line_shown) {
+            let pts: Vec<(f32, f32)> = part.iter().map(|p| frame.px(p[0], p[2])).collect();
+            d.polyline(&pts, [0.85, 0.1, 0.75, 0.9], 2.5);
+        }
+        if let Some(end) = trail.last()
+            && height_shown(end[1])
+        {
+            let (x, y) = frame.px(end[0], end[2]);
             d.circle(x, y, 5.0, [0.85, 0.1, 0.75, 1.0]);
         }
     }
 
     // Markers and notes.
-    for p in &level.pieces {
+    for p in level.pieces.iter().filter(|p| piece_shown(p)) {
         match p {
             Piece::Marker(m) => {
                 let r = level.player.radius.max(0.3);
@@ -334,7 +377,7 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
 
     // Names.
     if opts.labels {
-        for p in &level.pieces {
+        for p in level.pieces.iter().filter(|p| piece_shown(p)) {
             let Some(b) = piece_bounds(level, p) else {
                 continue;
             };
@@ -381,7 +424,9 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
     // Numbered problems.
     if let Some(r) = opts.report {
         for (i, p) in r.problems.iter().enumerate() {
-            let Some(at) = p.at else { continue };
+            let Some(at) = p.at.filter(|at| height_shown(at[1])) else {
+                continue;
+            };
             let (cx, cy) = frame.px(at[0], at[2]);
             let col = match p.severity {
                 Severity::Error => [0.85, 0.1, 0.1, 1.0],
@@ -400,6 +445,10 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
         level.name.clone()
     };
     let mut sub = String::new();
+    if let Some(f) = floor {
+        let f = &floors.list()[f];
+        sub += &format!("  floor {} at {} m", f.name, f.y);
+    }
     if let Some(c) = opts.cut {
         sub += &format!("  shapes below {c} m");
     }
@@ -431,6 +480,25 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
         lx += 120.0;
     }
     Ok((pm, frame))
+}
+
+/// The runs of `points` whose every step `shown` lets through.
+pub fn shown_parts(
+    points: &[[f32; 3]],
+    shown: impl Fn([f32; 3], [f32; 3]) -> bool,
+) -> Vec<&[[f32; 3]]> {
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for i in 1..=points.len() {
+        let goes_on = i < points.len() && shown(points[i - 1], points[i]);
+        if !goes_on {
+            if i - from > 1 {
+                parts.push(&points[from..i]);
+            }
+            from = i;
+        }
+    }
+    parts
 }
 
 fn arrow(d: Dir) -> &'static str {
@@ -777,6 +845,43 @@ mod tests {
         assert_eq!(px.len(), (w * h * 4) as usize);
         // Not all one colour.
         assert!(px.chunks(4).any(|p| p != &px[0..4]));
+    }
+
+    #[test]
+    fn a_line_is_split_where_it_leaves_the_floor() {
+        let on = |y: f32| [0.0, y, 0.0];
+        let line = [on(0.0), on(0.0), on(4.0), on(4.0), on(0.0)];
+        let ground = |a: [f32; 3], b: [f32; 3]| a[1] < 1.0 || b[1] < 1.0;
+        let parts = shown_parts(&line, ground);
+        assert_eq!(parts, [&line[0..3], &line[3..5]]);
+        assert!(shown_parts(&[], ground).is_empty());
+    }
+
+    #[test]
+    fn a_plan_of_one_floor_leaves_out_the_others() {
+        let mut l = Level::new("Two floors", Preset::Fps);
+        for (name, y, w) in [("down", 0.0, 12.0), ("up", 3.7, 6.0)] {
+            l.pieces.push(Piece::Room(Room {
+                name: name.into(),
+                y,
+                w,
+                ..Room::default()
+            }));
+        }
+        let plan = |floor| {
+            plan_rgba(
+                &l,
+                &PlanOptions {
+                    floor,
+                    ..PlanOptions::default()
+                },
+            )
+        };
+        let (ground, upper) = (plan(Some("Ground")).unwrap(), plan(Some("Upper")).unwrap());
+        assert_ne!(ground.2, upper.2);
+        assert_ne!(ground.2, plan(None).unwrap().2);
+        let e = plan(Some("Attic")).unwrap_err().to_string();
+        assert!(e.contains("Ground, Upper"), "{e}");
     }
 
     #[test]

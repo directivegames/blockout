@@ -479,30 +479,40 @@ pub fn build(level: &Level) -> Built {
 
     // Rooms first. Each room's shapes lose what earlier rooms already
     // cover, so a wall two rooms share is built once.
+    // Ceilings come last: where one is also the floor of a room above, it is
+    // that floor, which the player can stand on.
+    let boxes = |ceilings: bool| {
+        level
+            .pieces
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| match p {
+                Piece::Room(room) => Some((i, room)),
+                _ => None,
+            })
+            .flat_map(|(i, room)| room_boxes(room).into_iter().map(move |(p, b)| (i, p, b)))
+            .filter(move |(_, part, _)| (*part == Part::Ceiling) == ceilings)
+    };
     let mut room_solids: Vec<Solid> = Vec::new();
-    for (i, piece) in level.pieces.iter().enumerate() {
-        if let Piece::Room(room) = piece {
-            for (part, b) in room_boxes(room) {
-                let mut parts = vec![b];
-                for earlier in &room_solids {
-                    let Shape::Box(e) = earlier.shape else {
-                        continue;
-                    };
-                    parts = parts.iter().flat_map(|p| p.subtract(&e)).collect();
-                }
-                let role = match part {
-                    Part::Floor => Role::Floor,
-                    _ => Role::Wall,
-                };
-                for p in parts {
-                    room_solids.push(Solid {
-                        piece: i,
-                        part,
-                        role,
-                        shape: Shape::Box(p),
-                    });
-                }
-            }
+    for (i, part, b) in boxes(false).chain(boxes(true)) {
+        let mut parts = vec![b];
+        for earlier in &room_solids {
+            let Shape::Box(e) = earlier.shape else {
+                continue;
+            };
+            parts = parts.iter().flat_map(|p| p.subtract(&e)).collect();
+        }
+        let role = match part {
+            Part::Floor => Role::Floor,
+            _ => Role::Wall,
+        };
+        for p in parts {
+            room_solids.push(Solid {
+                piece: i,
+                part,
+                role,
+                shape: Shape::Box(p),
+            });
         }
     }
 

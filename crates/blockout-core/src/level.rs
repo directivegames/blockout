@@ -12,6 +12,8 @@ use anyhow::{Result, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::floor::{Floor, LEAST_APART};
+
 /// The value of [`Level::format`] this version writes and reads.
 pub const FORMAT: &str = "blockout/1";
 
@@ -27,6 +29,10 @@ pub struct Level {
     pub player: Player,
     /// The snapping step in metres.
     pub grid: f32,
+    /// The storeys, by name and height. Empty means they follow from the
+    /// heights of the rooms. A piece is on the highest floor not above it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub floors: Vec<Floor>,
     /// Every piece of the level. Names are unique.
     pub pieces: Vec<Piece>,
 }
@@ -38,6 +44,7 @@ impl Default for Level {
             name: String::new(),
             player: Player::default(),
             grid: 0.25,
+            floors: Vec::new(),
             pieces: Vec::new(),
         }
     }
@@ -737,6 +744,23 @@ impl Piece {
         }
     }
 
+    /// Rounds the height to whole millimetres, after sums that leave it a
+    /// hair off.
+    pub(crate) fn round_height(&mut self) {
+        let y = match self {
+            Piece::Room(p) => &mut p.y,
+            Piece::Block(p) => &mut p.y,
+            Piece::Ramp(p) => &mut p.y,
+            Piece::Stairs(p) => &mut p.y,
+            Piece::Pillar(p) => &mut p.y,
+            Piece::Cut(p) => &mut p.y,
+            Piece::Marker(p) => &mut p.y,
+            Piece::Note(p) => &mut p.y,
+            Piece::Opening(_) => return,
+        };
+        *y = crate::floor::round(*y);
+    }
+
     /// The default role of shapes made from this piece.
     pub fn role(&self) -> Option<Role> {
         match self {
@@ -801,6 +825,10 @@ impl Level {
         out += &format!("  \"name\": {},\n", json(&self.name));
         out += &format!("  \"player\": {},\n", json(&self.player));
         out += &format!("  \"grid\": {},\n", json(&self.grid));
+        if !self.floors.is_empty() {
+            let floors: Vec<String> = self.floors.iter().map(json).collect();
+            out += &format!("  \"floors\": [\n    {}\n  ],\n", floors.join(",\n    "));
+        }
         out += "  \"pieces\": [";
         for (i, piece) in self.pieces.iter().enumerate() {
             out += if i == 0 { "\n    " } else { ",\n    " };
@@ -900,6 +928,28 @@ impl Level {
             for (field, v) in sizes {
                 if !(v > 0.0 && v.is_finite()) {
                     bail!("{}: {field} must be more than 0 (it is {v})", p.name());
+                }
+            }
+        }
+        for (i, f) in self.floors.iter().enumerate() {
+            if f.name.is_empty() {
+                bail!("a floor has no name");
+            }
+            if !f.y.is_finite() {
+                bail!("floor {}: y must be a height in metres", f.name);
+            }
+            for g in &self.floors[..i] {
+                if f.name == g.name {
+                    bail!("two floors are named {:?}", f.name);
+                }
+                if (f.y - g.y).abs() < LEAST_APART {
+                    bail!(
+                        "floors {} ({} m) and {} ({} m) must be at least {LEAST_APART} m apart",
+                        g.name,
+                        g.y,
+                        f.name,
+                        f.y
+                    );
                 }
             }
         }

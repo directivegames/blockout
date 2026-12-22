@@ -3,12 +3,13 @@
 //! code: the UI calls these methods.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use blockout_core::command::{Command, History};
 use blockout_core::geom::{Aabb, Built, build, piece_bounds};
 use blockout_core::level::{Level, MarkerType, Piece, Preset};
-use blockout_core::{Report, check};
+use blockout_core::{Floor, Floors, Report, check};
 use glam::{Vec2, Vec3};
 
 /// What a click or drag in a view does.
@@ -128,6 +129,16 @@ pub struct Drag {
     pub label: String,
 }
 
+/// The checks running on a level, off the window's thread.
+struct Checking {
+    report: Receiver<Report>,
+    /// What they run on.
+    level: Level,
+    since: Instant,
+    /// Asked for again after a change, so they must run once more.
+    again: bool,
+}
+
 pub struct Editor {
     pub level: Level,
     pub history: History,
@@ -135,7 +146,14 @@ pub struct Editor {
     /// The level as last saved or loaded, to tell unsaved changes.
     saved: Level,
     pub built: Built,
+    /// What the checks found when they last ran: when the level was opened,
+    /// or at the last [`Editor::build_checks`].
     pub report: Report,
+    /// The level that `report` is about.
+    checked: Level,
+    /// The level has changed since, so `report` may be wrong.
+    pub checks_old: bool,
+    checking: Option<Checking>,
     /// Names of the selected pieces.
     pub selection: Vec<String>,
     pub tool: Tool,
@@ -144,6 +162,12 @@ pub struct Editor {
     pub plan: PlanCam,
     /// Plan view: draw only shapes below this height.
     pub cut: Option<f32>,
+    pub floors: Floors,
+    /// The floor being worked on: the plan view and the piece list show only
+    /// this one. `None` is all floors.
+    floor: Option<Floor>,
+    /// Plan view: outline the floor below.
+    pub show_below: bool,
     pub hide_ceilings: bool,
     pub show_reach: bool,
     pub drag: Option<Drag>,
@@ -179,13 +203,21 @@ impl Editor {
                 Vec3::splat(8.0),
             )));
         let file_time = path.as_deref().and_then(modified);
+        let floors = Floors::of(&level);
+        let first = floors.at(level.start().map_or(0.0, |m| m.y));
         Self {
             saved: level.clone(),
+            checked: level.clone(),
+            checks_old: false,
+            floor: Some(floors.list()[first].clone()),
+            floors,
+            show_below: true,
             level,
             history: History::default(),
             path,
             built,
             report,
+            checking: None,
             selection: Vec::new(),
             tool: Tool::Select,
             layout: Layout::Split,
@@ -253,12 +285,205 @@ impl Editor {
         self.notice = Some((text.into(), Instant::now()));
     }
 
-    /// The level changed: rebuild shapes and rerun the checks.
+    /// The level changed: rebuild its shapes. The checks wait for
+    /// [`Editor::build_checks`].
     pub fn changed(&mut self) {
         self.built = build(&self.level);
-        self.report = check(&self.level);
+        self.checks_old = !same_to_checks(&self.level, &self.checked);
         self.selection.retain(|n| self.level.find(n).is_some());
+        self.floors = Floors::of(&self.level);
+        if let Some(shown) = &self.floor {
+            // Renamed or gone: the one at its height takes its place.
+            let i = self
+                .floors
+                .find(&shown.name)
+                .unwrap_or_else(|| self.floors.at(shown.y));
+            self.floor = Some(self.floors.list()[i].clone());
+        }
+        self.follow_selection();
         self.scene_version += 1;
+    }
+
+    /// Checks the level as it is now, on a thread of its own: a big level
+    /// takes longer than a frame, and the window must not wait.
+    pub fn build_checks(&mut self) {
+        if let Some(running) = &mut self.checking {
+            running.again = !same_to_checks(&running.level, &self.level);
+            return;
+        }
+        let (tx, report) = channel();
+        let level = self.level.clone();
+        std::thread::spawn(move || {
+            // Nobody listens any more once another level is open.
+            let _ = tx.send(check(&level));
+        });
+        self.checking = Some(Checking {
+            report,
+            level: self.level.clone(),
+            since: Instant::now(),
+            again: false,
+        });
+    }
+
+    /// Takes the report of checks that are done. The window calls this
+    /// every frame.
+    pub fn poll_checks(&mut self) {
+        let Some(running) = &self.checking else {
+            return;
+        };
+        let report = match running.report.try_recv() {
+            Ok(report) => report,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.checking = None;
+                self.say("The checks stopped on an error. Change something and build again.");
+                return;
+            }
+        };
+        let Some(done) = self.checking.take() else {
+            return;
+        };
+        self.report = report;
+        self.checked = done.level;
+        self.checks_old = !same_to_checks(&self.level, &self.checked);
+        self.scene_version += 1;
+        if done.again {
+            self.build_checks();
+        } else {
+            self.say(format!(
+                "Built: {} errors, {} warnings.",
+                self.report.errors(),
+                self.report.warnings()
+            ));
+        }
+    }
+
+    /// The checks have been running long enough to say so.
+    pub fn checks_are_slow(&self) -> bool {
+        self.checking
+            .as_ref()
+            .is_some_and(|c| c.since.elapsed() > Duration::from_millis(300))
+    }
+
+    /// Runs the checks and waits for them, for tests.
+    #[cfg(test)]
+    pub fn finish_checks(&mut self) {
+        self.build_checks();
+        while self.checking.is_some() {
+            self.poll_checks();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The place of the floor on screen in [`Editor::floors`]; `None` shows
+    /// all of them.
+    pub fn floor_shown(&self) -> Option<usize> {
+        self.floors.find(&self.floor.as_ref()?.name)
+    }
+
+    /// Whether `piece` is on the floor on screen.
+    pub fn on_floor(&self, piece: &Piece) -> bool {
+        self.floor_shown()
+            .is_none_or(|f| self.floors.of_piece(&self.level, piece) == f)
+    }
+
+    fn set_floor(&mut self, floor: Option<usize>) {
+        let floor = floor.map(|i| self.floors.list()[i].clone());
+        if floor != self.floor {
+            self.floor = floor;
+            // A cut through the other floor would hide all of this one.
+            self.cut = None;
+        }
+    }
+
+    /// Shows one floor, or all with `None`. Pieces on others are no longer
+    /// selected.
+    pub fn show_floor(&mut self, floor: Option<usize>) {
+        self.set_floor(floor);
+        let mut selection = std::mem::take(&mut self.selection);
+        selection.retain(|n| self.level.get(n).is_some_and(|p| self.on_floor(p)));
+        self.selection = selection;
+        self.scene_version += 1;
+    }
+
+    /// Goes one floor up (1) or down (-1).
+    pub fn step_floor(&mut self, by: isize) {
+        let last = self.floors.list().len() - 1;
+        let to = match self.floor_shown() {
+            Some(f) => f.saturating_add_signed(by).min(last),
+            None if by > 0 => 0,
+            None => last,
+        };
+        self.show_floor(Some(to));
+    }
+
+    /// Adds a floor at `y`, or on top of the highest, and shows it.
+    pub fn add_floor(&mut self, y: Option<f32>) {
+        let before = self.floors.clone();
+        self.seal();
+        let name = String::new();
+        if self.run("Add floor", vec![Command::AddFloor { name, y }]) {
+            let new = self
+                .floors
+                .list()
+                .iter()
+                .position(|f| before.find(&f.name).is_none());
+            self.show_floor(new);
+        }
+    }
+
+    /// The names of the pieces on a floor.
+    pub fn pieces_on(&self, floor: usize) -> Vec<String> {
+        self.level
+            .pieces
+            .iter()
+            .filter(|p| self.floors.of_piece(&self.level, p) == floor)
+            .map(|p| p.name().to_string())
+            .collect()
+    }
+
+    /// Takes a floor away, alone or with everything on it.
+    pub fn remove_floor(&mut self, floor: usize, with_pieces: bool) {
+        let name = self.floors.list()[floor].name.clone();
+        let mut names = self.pieces_on(floor);
+        // First the floor: without its rooms the level may no longer have it.
+        let mut commands = vec![Command::RemoveFloor { name: name.clone() }];
+        if with_pieces && !names.is_empty() {
+            // Doors go with their room.
+            names.retain(|n| !matches!(self.level.get(n), Some(Piece::Opening(_))));
+            commands.push(Command::Delete { names });
+        }
+        self.seal();
+        if self.run(&format!("Delete floor {name}"), commands) {
+            self.say(format!("Deleted floor {name} (Ctrl+Z to undo)."));
+        }
+    }
+
+    /// Goes to the floor of the selected pieces, if none is on this one.
+    fn follow_selection(&mut self) {
+        let Some(shown) = self.floor_shown() else {
+            return;
+        };
+        let on: Vec<usize> = self
+            .selection
+            .iter()
+            .filter_map(|n| self.level.get(n))
+            .map(|p| self.floors.of_piece(&self.level, p))
+            .collect();
+        if let Some(&first) = on.first()
+            && !on.contains(&shown)
+        {
+            self.set_floor(Some(first));
+        }
+    }
+
+    /// The height a new thing at (x, z) stands at, on the floor on screen.
+    pub fn ground_at(&self, x: f32, z: f32) -> f32 {
+        let below = self.cut.unwrap_or(f32::INFINITY);
+        match self.floor_shown() {
+            Some(f) => self.floors.ground(&self.built, f, x, z, below),
+            None => self.floor_at(x, z, below),
+        }
     }
 
     /// Applies commands as one undo step. A run of the same change within
@@ -351,6 +576,16 @@ impl Editor {
             None if !add => self.selection.clear(),
             None => {}
         }
+        self.follow_selection();
+        self.scene_version += 1;
+    }
+
+    /// Selects these pieces, such as the ones a problem is about, and shows
+    /// their floor. The report may still name a piece just deleted.
+    pub fn select_all(&mut self, mut names: Vec<String>) {
+        names.retain(|n| self.level.find(n).is_some());
+        self.selection = names;
+        self.follow_selection();
         self.scene_version += 1;
     }
 
@@ -481,7 +716,7 @@ impl Editor {
             let Some(b) = piece_bounds(&self.level, piece) else {
                 continue;
             };
-            if self.cut.is_some_and(|c| b.min.y >= c) {
+            if self.cut.is_some_and(|c| b.min.y >= c) || !self.on_floor(piece) {
                 continue;
             }
             let inside = p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z;
@@ -524,6 +759,14 @@ impl Editor {
         }
         best.map(|(_, i)| self.level.pieces[i].name().to_string())
     }
+}
+
+/// Whether the checks would say the same about both. Notes, names of the
+/// level and its floors, and the grid do not matter to them.
+fn same_to_checks(a: &Level, b: &Level) -> bool {
+    let checked = |p: &&Piece| !matches!(p, Piece::Note(_));
+    let pieces = a.pieces.iter().filter(checked);
+    a.player == b.player && pieces.eq(b.pieces.iter().filter(checked))
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {

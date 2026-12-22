@@ -29,7 +29,7 @@ Commands:
   check <file> [--json]
       Run the checks. Exit code 1 when there are errors.
   render <file> --out <png> [--view plan|top|iso|eye:<marker>|camera:<marker>]
-         [--size <w>x<h>] [--cut <height>] [--no-labels] [--no-checks]
+         [--size <w>x<h>] [--floor <name>] [--cut <height>] [--no-labels] [--no-checks]
          [--highlight <name,name>]
       Draw the level. The plan view needs no graphics card.
   diff <old> <new> --out <png>
@@ -236,6 +236,7 @@ fn render_args(a: &Args) -> Result<ops::RenderArgs> {
     if let Some(c) = a.get("cut") {
         r.cut = Some(c.parse().context("--cut wants a height in metres")?);
     }
+    r.floor = a.get("floor").map(str::to_string);
     r.labels = !a.has("no-labels");
     r.checks = !a.has("no-checks");
     if let Some(h) = a.get("highlight") {
