@@ -11,7 +11,13 @@ use crate::tool_icons;
 const GROUPS: [(&str, &[Tool]); 4] = [
     (
         "Edit",
-        &[Tool::Select, Tool::Move, Tool::Rotate, Tool::Scale],
+        &[
+            Tool::Select,
+            Tool::Move,
+            Tool::Rotate,
+            Tool::Scale,
+            Tool::Corners,
+        ],
     ),
     (
         "Build",
@@ -179,6 +185,12 @@ fn button(
         // A second click puts a tool away that makes pieces.
         if on && !tool.is_hand() {
             ed.put_down();
+        } else if tool == Tool::Corners {
+            ed.toggle_corners();
+            if !on && ed.tool != tool {
+                // Nothing with corners is selected yet: the next click does.
+                ed.pick(tool);
+            }
         } else {
             ed.pick(tool);
         }
@@ -273,6 +285,6 @@ mod tests {
         for marker in MarkerType::ALL {
             assert!(all.contains(&Tool::Marker(marker)), "{marker:?}");
         }
-        assert_eq!(all.len(), 25);
+        assert_eq!(all.len(), 26);
     }
 }

@@ -132,8 +132,11 @@ pub fn interact(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         match (ed.drag3.take(), pointer.latest_pos()) {
             (Some(Drag3::Grab(_)), _) => ed.end_drag(),
             (Some(Drag3::Box(from)), Some(to)) => {
-                let names = gizmo::in_box(ed, &lens, Rect::from_two_pos(from, to));
-                ed.select_box(names, shift);
+                let r = Rect::from_two_pos(from, to);
+                if !gizmo::box_corners(ed, &lens, r, shift) {
+                    let names = gizmo::in_box(ed, &lens, r);
+                    ed.select_box(names, shift);
+                }
             }
             _ => {}
         }
@@ -141,12 +144,13 @@ pub fn interact(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
 
     if resp.clicked_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
+        && !gizmo::click_corner(ed, &lens, p, shift)
         && gizmo::hit(ed, &lens, p).is_none()
     {
         if ed.tool.is_hand() {
             let (o, d) = lens.ray(p);
             let hit = ed.piece_at_ray(o, d);
-            ed.select(hit.as_deref(), shift);
+            ed.click(hit.as_deref(), shift);
         } else {
             ed.say("Place new pieces in the plan view.");
         }

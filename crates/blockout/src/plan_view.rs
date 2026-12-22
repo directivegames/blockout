@@ -721,8 +721,11 @@ fn interact(
         Some(PlanDrag::Box(from)) if !pointer.primary_down() => {
             ed.plan_drag = None;
             if let Some(to) = pointer.latest_pos() {
-                let names = gizmo::in_box(ed, lens, Rect::from_two_pos(from, to));
-                ed.select_box(names, shift);
+                let r = Rect::from_two_pos(from, to);
+                if !gizmo::box_corners(ed, lens, r, shift) {
+                    let names = gizmo::in_box(ed, lens, r);
+                    ed.select_box(names, shift);
+                }
             }
         }
         Some(PlanDrag::Resize { name, grip }) => {
@@ -752,10 +755,11 @@ fn interact(
     {
         let w = world(p);
         match ed.tool {
+            _ if !alt && gizmo::click_corner(ed, lens, p, shift) => {}
             _ if alt || gizmo::hit(ed, lens, p).is_some() => {}
             t if t.is_hand() => {
                 let hit = ed.piece_at_plan(w.x, w.y);
-                ed.select(hit.as_deref(), shift);
+                ed.click(hit.as_deref(), shift);
             }
             t if t.drags_area() => create_area(ed, t, w, w),
             t => create_point(ed, t, w),

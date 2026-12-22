@@ -48,6 +48,9 @@ The window shows the level in 3D and from above, side by side. The shelf over th
 | W, then drag an arrow, or the piece itself | move it (it snaps to the grid) |
 | E, then drag the ring | turn it: boxes, stairs and rooms with their doors by 90°, brushes, arches, pillars, lamps and markers by 15° |
 | R, then drag a bar, or the middle | make one side larger, or all of them |
+| Tab, with a piece selected | show its corners and sides; Tab again when done |
+| With the corners shown: drag a square, a round dot | move a corner; push or pull a side |
+| With the corners shown: click, Shift+click, draw a box | choose corners, to drag them together or nudge them with the arrow keys |
 | Shift+drag | copy instead of move |
 | Ctrl+Shift+D | copy again, as far on as the last copy |
 | Hold V while dragging | snap to the corners of other pieces |
@@ -115,8 +118,8 @@ A level can have lamps. The Lamp tool hangs one, and its settings are its colour
 
 ### Shapes, lifts, jump pads and teleporters
 
-- **Brush** makes a solid you shape yourself: drag its corners from above. It can have slanted sides, but no dents; use two for an L.
-- **Arch** makes a curved sheet, for arches, pipes and bent walls. Its points are in the level file.
+- **Brush** makes a solid you shape yourself: press Tab and drag its corners, in 3D or from above. It can have slanted sides, but no dents; use two for an L.
+- **Arch** makes a curved sheet, for arches, pipes and bent walls. Press Tab to drag the points it is pulled toward.
 - **Lift** goes to and fro between two places, and carries who stands on it.
 - **Jump pad** throws the player. The round handle is the top of the throw; the plan shows the way there.
 - **Teleporter** puts the player somewhere else, facing the way you choose.

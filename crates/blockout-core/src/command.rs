@@ -11,6 +11,7 @@ use crate::floor::{Floor, Floors, LEAST_APART, round};
 use crate::group::Group;
 use crate::level::{Level, Piece, Player, Preset};
 use crate::material::Material;
+use crate::shape::move_corners;
 use crate::transform::{goes_with_room, rotate, scale};
 
 /// One edit.
@@ -64,6 +65,15 @@ pub enum Command {
         by: [f32; 3],
         #[serde(default, skip_serializing_if = "Option::is_none")]
         about: Option<[f32; 3]>,
+    },
+    /// Move corners of a piece by `[x, y, z]` metres. `corners` are the
+    /// places in the level of those to move. A block or ramp that is no
+    /// longer one becomes a brush with the same name. A room, and any other
+    /// box, stays a box: its walls go along with their corners.
+    MoveCorners {
+        name: String,
+        corners: Vec<[f32; 3]>,
+        by: [f32; 3],
     },
     /// Delete pieces. Deleting a room deletes its openings.
     Delete { names: Vec<String> },
@@ -140,6 +150,7 @@ impl Command {
             Command::Move { names, .. } => format!("Move {}", list(names)),
             Command::Rotate { names, .. } => format!("Rotate {}", list(names)),
             Command::Scale { names, .. } => format!("Scale {}", list(names)),
+            Command::MoveCorners { name, .. } => format!("Move corners of {name}"),
             Command::Delete { names } => format!("Delete {}", list(names)),
             Command::Rename { name, to } => format!("Rename {name} to {to}"),
             Command::Duplicate { names, .. } => format!("Duplicate {}", list(names)),
@@ -387,6 +398,11 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
             }
             scale(level, names, *by, *about)?;
             out.changed.extend(names.iter().cloned());
+        }
+        Command::MoveCorners { name, corners, by } => {
+            let i = index(level, name)?;
+            move_corners(level, i, corners, *by)?;
+            out.changed.push(name.clone());
         }
         Command::Delete { names } => {
             for name in names {

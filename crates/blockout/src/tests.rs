@@ -1408,11 +1408,184 @@ fn a_click_on_the_shelf_takes_a_tool_and_a_second_one_puts_it_away() {
     let Some(mut rig) = Rig::new(two_blocks(), None) else {
         return;
     };
-    // Two columns fit: "Room" is the first of the second group.
+    // "Room" is the first of the second group, under two rows of tools.
     let view = rig.ed().plan_rect.unwrap();
     let at = view.left_top() + vec2(44.0, 30.0 + 4.0 + 2.0 * 17.0 + 2.0 * 49.0 + 25.0);
     rig.click(at);
     assert_eq!(rig.ed().tool, Tool::Room);
     rig.click(at);
     assert_eq!(rig.ed().tool, Tool::Move);
+}
+
+#[test]
+fn tab_goes_to_the_corners_of_a_piece_and_back() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.tap(Key::Tab);
+    assert_eq!(rig.ed().tool, Tool::Move, "nothing is selected");
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::E);
+    rig.tap(Key::Tab);
+    assert_eq!(rig.ed().tool, Tool::Corners);
+    rig.step(2);
+    // No button took the keyboard, so the keys still work.
+    rig.tap(Key::Tab);
+    assert_eq!(rig.ed().tool, Tool::Rotate);
+    rig.tap(Key::Tab);
+    let corner = rig.plan(1.0, 1.0);
+    rig.click(corner);
+    assert_eq!(rig.ed().corners.len(), 2, "the one below goes along");
+    rig.tap(Key::Escape);
+    assert!(rig.ed().corners.is_empty() && rig.ed().tool == Tool::Corners);
+    rig.tap(Key::Escape);
+    assert_eq!(rig.ed().tool, Tool::Rotate);
+    assert_eq!(rig.ed().selection, ["a"]);
+}
+
+#[test]
+fn dragging_a_corner_from_above_slants_a_block_as_one_undo_step() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::Tab);
+    let (from, to) = (rig.plan(1.0, 1.0), rig.plan(2.0, 3.0));
+    rig.drag(from, to);
+    let Some(Piece::Brush(b)) = rig.ed().level.get("a").cloned() else {
+        panic!("{:?}", rig.ed().level.get("a"));
+    };
+    let at = |x, z| {
+        let mut all = b.corners().into_iter();
+        all.any(|p| (p.x, p.z) == (x, z)) && b.points.len() == 8
+    };
+    assert!(at(2.0, 3.0) && at(-1.0, 1.0) && !at(1.0, 1.0), "{b:?}");
+    assert_eq!(rig.ed().corners.len(), 2, "still chosen, to go on");
+    // The arrow keys move them too.
+    rig.tap(Key::ArrowRight);
+    let grid = rig.ed().level.grid;
+    let Some(Piece::Brush(b)) = rig.ed().level.get("a").cloned() else {
+        unreachable!()
+    };
+    assert!(b.corners().iter().any(|p| p.x == 2.0 + grid));
+    rig.undo();
+    rig.undo();
+    assert_eq!(rig.ed().level, two_blocks());
+}
+
+#[test]
+fn the_dot_of_a_side_pushes_it_out_and_a_block_stays_a_block() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::Tab);
+    let (from, to) = (rig.plan(1.0, 0.0), rig.plan(2.0, 0.6));
+    rig.drag(from, to);
+    let b = rig.block("a");
+    assert_eq!((b.x, b.w, b.d), (0.5, 3.0, 2.0));
+    // Its top, in the 3D view.
+    rig.ed().layout = Layout::ThreeD;
+    rig.step(2);
+    let (from, to) = (
+        rig.eye(Vec3::new(0.5, 2.0, 0.0)),
+        rig.eye(Vec3::new(0.5, 3.0, 0.0)),
+    );
+    rig.drag(from, to);
+    assert_eq!(rig.block("a").h, 3.0);
+}
+
+#[test]
+fn the_corner_of_a_room_moves_two_walls() {
+    let mut level = two_blocks();
+    level.pieces.push(Piece::Room(blockout_core::level::Room {
+        name: "hall".into(),
+        w: 20.0,
+        d: 20.0,
+        ..Default::default()
+    }));
+    let Some(mut rig) = Rig::new(level, None) else {
+        return;
+    };
+    rig.ed().select(Some("hall"), false);
+    rig.tap(Key::Tab);
+    let (from, to) = (rig.plan(10.0, 10.0), rig.plan(12.0, 11.0));
+    rig.drag(from, to);
+    let r = rig.ed().level.room("hall").unwrap().clone();
+    assert_eq!((r.w, r.d, r.x, r.z), (22.0, 21.0, 1.0, 0.5));
+}
+
+#[test]
+fn a_box_and_shift_choose_corners_and_v_snaps_them_together() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().plan.scale = 30.0;
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::Tab);
+    let (from, to) = (rig.plan(0.6, -2.0), rig.plan(1.6, 2.0));
+    rig.drag(from, to);
+    assert_eq!(rig.ed().corners.len(), 4, "all of the east side");
+    assert_eq!(rig.ed().level, two_blocks());
+    let corner = rig.plan(1.0, 1.0);
+    rig.mods = Modifiers::SHIFT;
+    rig.click(corner);
+    rig.mods = Modifiers::NONE;
+    rig.step(1);
+    assert_eq!(rig.ed().corners.len(), 2, "shift takes one out");
+    // Onto the next corner of the same block: a wedge.
+    let (from, to) = (rig.plan(1.0, -1.0), rig.plan(1.1, 0.9));
+    rig.key(Key::V, true);
+    rig.drag(from, to);
+    rig.key(Key::V, false);
+    rig.step(1);
+    let piece = rig.ed().level.get("a").unwrap().clone();
+    assert_eq!(blockout_core::shape::sides(&piece).len(), 5);
+}
+
+#[test]
+fn a_drag_that_would_make_a_dent_stops_and_says_why() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().plan.scale = 60.0;
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::Tab);
+    let (from, to) = (rig.plan(1.0, 1.0), rig.plan(-0.5, -0.5));
+    rig.press(from);
+    for t in [0.2, 1.0] {
+        rig.events.push(Event::PointerMoved(from + (to - from) * t));
+        rig.step(2);
+    }
+    let says = rig.ed().drag.as_ref().unwrap().says.clone();
+    assert!(says.contains("dent"), "{says}");
+    rig.release(to);
+    let piece = rig.ed().level.get("a").unwrap().clone();
+    assert!(
+        blockout_core::shape::points(&piece)
+            .iter()
+            .all(|p| p.x + p.z > -2.1)
+    );
+}
+
+#[test]
+fn a_click_on_another_piece_goes_to_its_corners_and_delete_spares_the_piece() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::Tab);
+    let corner = rig.plan(1.0, 1.0);
+    rig.click(corner);
+    rig.tap(Key::Delete);
+    assert_eq!(
+        rig.ed().level,
+        two_blocks(),
+        "a block needs all its corners"
+    );
+    let other = rig.plan(6.0, 0.4);
+    rig.click(other);
+    assert_eq!(rig.ed().selection, ["b"]);
+    assert_eq!(rig.ed().tool, Tool::Corners);
+    assert!(rig.ed().corners.is_empty());
 }

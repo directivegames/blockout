@@ -9,11 +9,12 @@ The release workflow fails if the section is missing.
 
 - A tool shelf that floats over the 3D view, in place of the row of words: every tool is a picture of what it does, with its name and key. View > Show the names of tools makes it smaller.
 - Handles to move, rotate and scale the selection, in the 3D view and from above, on the keys other 3D programs use: Q selects, W moves, E rotates, R scales.
+- Corners: press Tab on a room, block, ramp, brush or arch to drag its corners, or the round dots in the middle of its sides. Click or draw a box to choose several corners, and press Tab again when done. A block that gets a slanted side becomes a brush. A room keeps its square corners: its walls go along, and its doors stay where they are.
 - Drag a box to select several pieces, in both views.
 - Shift+drag copies pieces. Ctrl+Shift+D makes the next copy just as far on, for rows.
 - Snapping: hold V to snap to the corners of other pieces, or X to leave the grid. The grid's step is on the bar under the menu, and on [ and ].
 - While you drag, the distance, angle or size shows beside the mouse. Esc puts everything back.
-- The commands `rotate` and `scale`, for the command line and AI agents.
+- The commands `rotate`, `scale` and `move_corners`, for the command line and AI agents.
 - `--tool` picks a tool for `blockout --screenshot`.
 
 ### Changes

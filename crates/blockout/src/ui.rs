@@ -164,6 +164,16 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         s.toggle_fps();
     }
     let typing = ui.ctx().egui_wants_keyboard_input();
+    // Tab is for the corners of a piece. While typing it goes on to the next
+    // field, as ever.
+    if s.play.is_none()
+        && !typing
+        && s.ed.drag.is_none()
+        && ui.input(|i| i.key_pressed(egui::Key::Tab) && i.modifiers.is_none())
+    {
+        ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        s.ed.toggle_corners();
+    }
     let other_way = !typing && ui.input(|i| i.key_down(egui::Key::X) && !i.modifiers.command);
     s.ed.snapping = s.ed.snap != other_way;
     if s.play.is_some() {
@@ -522,6 +532,10 @@ fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     if pressed(egui::Key::Escape) {
         if !ed.tool.is_hand() {
             ed.put_down();
+        } else if !ed.corners.is_empty() {
+            ed.corners.clear();
+        } else if ed.tool == Tool::Corners {
+            ed.toggle_corners();
         } else {
             ed.select(None, false);
         }
@@ -1561,6 +1575,7 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                         ("Drag from empty space or a floor", "draw a box to select"),
                         ("With W: drag a piece or an arrow", "move it"),
                         ("Shift+drag", "copy instead of move"),
+                        ("Tab", "the corners and sides of a piece; Tab again: done"),
                         ("Hold V, hold X", "snap to corners, leave the grid"),
                         ("[ and ]", "a finer, a coarser grid"),
                         ("Esc while dragging", "put it back"),

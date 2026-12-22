@@ -225,6 +225,28 @@ pub fn paint(painter: &Painter, r: Rect, tool: Tool, look: &Look) {
             pen.solid((0.0, 0.0, 0.45), (0.55, 0.55, 1.0), sides(ORANGE));
             pen.arrow((0.5, 0.5), (0.93, 0.1), look.text);
         }
+        // A block with a corner pulled out.
+        Tool::Corners => {
+            let [top, left, right] = sides(ORANGE);
+            let (a, b, c) = ((0.1, 0.44), (0.4, 0.29), (0.8, 0.2));
+            let (d, e, f, g) = ((0.44, 0.56), (0.1, 0.8), (0.44, 0.95), (0.76, 0.76));
+            pen.dashed(
+                &[b, (0.76, 0.42), d],
+                Stroke::new(1.3, look.text.gamma_multiply(0.8)),
+            );
+            pen.flat(&[a, d, f, e], left, ink);
+            pen.flat(&[d, c, g, f], right, ink);
+            pen.flat(&[a, b, c, d], top, ink);
+            for p in [a, b, d, e, f, g] {
+                let dot = Rect::from_center_size(pen.at(p), Vec2::splat(4.0));
+                let edge = Stroke::new(1.0, BLUE);
+                painter.rect(dot, 0.5, Color32::WHITE, edge, egui::StrokeKind::Middle);
+            }
+            let dot = Rect::from_center_size(pen.at(c), Vec2::splat(6.5));
+            let edge = Stroke::new(1.0, ink.color);
+            let yellow = Color32::from_rgb(255, 208, 40);
+            painter.rect(dot, 0.5, yellow, edge, egui::StrokeKind::Middle);
+        }
         // Four walls and a floor, open at the top.
         Tool::Room => {
             let floor = [

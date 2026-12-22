@@ -5,6 +5,7 @@
 use blockout_core::command::Command;
 use blockout_core::geom::piece_bounds;
 use blockout_core::level::{Piece, snap};
+use blockout_core::shape::{self, Side};
 use blockout_core::transform::{corners, goes_with_room, pivot};
 use blockout_render::Camera;
 use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2};
@@ -121,6 +122,10 @@ pub enum Handle {
     /// Across the floor, or larger every way.
     Middle,
     Ring,
+    /// A corner, by its place in [`shape::points`].
+    Corner(usize),
+    /// A side, by its place in [`shape::sides`].
+    Side(usize),
 }
 
 /// A drag of a handle, or of a piece itself.
@@ -139,6 +144,83 @@ pub struct Grab {
     /// The size of the selection before.
     size: Vec3,
     names: Vec<String>,
+    /// The corners that are dragged, where they were. Without any, whole
+    /// pieces are.
+    corners: Vec<[f32; 3]>,
+    /// The way that a side goes: straight out.
+    way: Vec3,
+}
+
+/// What a click on the corners of a piece, or a drag from them, is about.
+fn meant(ed: &Editor, lens: &Lens, handle: Handle) -> Vec<usize> {
+    let Some((piece, points)) = ed.shape() else {
+        return Vec::new();
+    };
+    match handle {
+        // Those at the same place too, and from above those over it.
+        Handle::Corner(i) => {
+            let flat = match lens {
+                Lens::Eye { .. } => Vec3::ONE,
+                Lens::Top { .. } => Vec3::new(1.0, 0.0, 1.0),
+            };
+            let near = |p: &Vec3| ((*p - points[i]) * flat).length() < 1e-3;
+            (0..points.len()).filter(|&k| near(&points[k])).collect()
+        }
+        Handle::Side(i) => match shape::sides(piece).into_iter().nth(i) {
+            Some(side) => side.corners,
+            None => Vec::new(),
+        },
+        _ => ed.corners.clone(),
+    }
+}
+
+/// A click with the corners in hand: chooses the corner or side there.
+pub fn click_corner(ed: &mut Editor, lens: &Lens, p: Pos2, add: bool) -> bool {
+    match hit(ed, lens, p) {
+        Some(h @ (Handle::Corner(_) | Handle::Side(_))) => {
+            let which = meant(ed, lens, h);
+            ed.choose_corners(&which, add);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Chooses the corners in a rectangle on the screen. `false`: no corners are
+/// in hand.
+pub fn box_corners(ed: &mut Editor, lens: &Lens, r: Rect, add: bool) -> bool {
+    let Some((_, points)) = ed.shape() else {
+        return false;
+    };
+    let inside = |i: &usize| lens.to_screen(points[*i]).is_some_and(|p| r.contains(p));
+    let mut which: Vec<usize> = (0..points.len()).filter(inside).collect();
+    if add {
+        which.retain(|i| !ed.corners.contains(i));
+        ed.corners.extend(which);
+    } else {
+        ed.corners = which;
+    }
+    true
+}
+
+/// The sides that can be taken hold of in this view, by their place in
+/// [`shape::sides`], with their middles.
+fn sides_seen(piece: &Piece, points: &[Vec3], lens: &Lens) -> Vec<(usize, Side, Vec3)> {
+    let sides = shape::sides(piece).into_iter().enumerate();
+    sides
+        .map(|(i, s)| {
+            let mid = s.corners.iter().map(|&c| points[c]).sum::<Vec3>() / s.corners.len() as f32;
+            (i, s, mid)
+        })
+        .filter(|(_, s, mid)| match lens {
+            Lens::Eye { cam, .. } => {
+                // Into a room one looks from inside.
+                matches!(piece, Piece::Room(_)) || s.normal.dot(cam.eye - *mid) > 0.0
+            }
+            // From above, up and down cannot be dragged.
+            Lens::Top { .. } => s.normal.y.abs() < 0.9,
+        })
+        .collect()
 }
 
 /// Where the handles are: the middle of the selection.
@@ -209,22 +291,41 @@ struct Shown {
 /// The handles for the tool in hand, those that win under the mouse first.
 fn handles(ed: &Editor, lens: &Lens) -> Vec<Shown> {
     let mut out = Vec::new();
-    let Some(at) = middle(ed) else { return out };
+    let mut at = middle(ed);
+    if ed.tool == Tool::Corners {
+        let Some((piece, points)) = ed.shape() else {
+            return out;
+        };
+        let spots = points.iter().enumerate();
+        let spots = spots.map(|(i, p)| (Handle::Corner(i), *p));
+        let sides = sides_seen(piece, &points, lens);
+        let sides = sides.iter().map(|(i, _, mid)| (Handle::Side(*i), *mid));
+        for (handle, p) in spots.chain(sides) {
+            if let Some(p) = lens.to_screen(p) {
+                let line = vec![p];
+                out.push(Shown { handle, line });
+            }
+        }
+        at = chosen_middle(ed, &points);
+    }
+    let Some(at) = at else { return out };
     let Some(c) = lens.to_screen(at) else {
         return out;
     };
     let long = lens.metres(at) * LENGTH;
     let door = lone_opening(ed);
     match ed.tool {
-        Tool::Move | Tool::Scale => {
+        Tool::Move | Tool::Scale | Tool::Corners => {
             let sizes = size(ed);
             if ed.tool == Tool::Scale && sizes.is_none() {
                 return out;
             }
-            out.push(Shown {
-                handle: Handle::Middle,
-                line: vec![c],
-            });
+            if ed.tool != Tool::Corners {
+                out.push(Shown {
+                    handle: Handle::Middle,
+                    line: vec![c],
+                });
+            }
             for (i, axis) in AXES.into_iter().enumerate() {
                 if door.is_some_and(|o| i == if o.side.along_z() { 2 } else { 0 }) {
                     continue;
@@ -256,6 +357,11 @@ fn handles(ed: &Editor, lens: &Lens) -> Vec<Shown> {
     out
 }
 
+fn chosen_middle(ed: &Editor, points: &[Vec3]) -> Option<Vec3> {
+    let sum: Vec3 = ed.corners.iter().map(|&i| points[i]).sum();
+    (!ed.corners.is_empty()).then(|| sum / ed.corners.len() as f32)
+}
+
 /// The handle under the mouse.
 pub fn hit(ed: &Editor, lens: &Lens, p: Pos2) -> Option<Handle> {
     let far = |line: &[Pos2]| match line {
@@ -282,13 +388,78 @@ fn to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
 /// Starts to drag a handle. With `copy`, copies of the pieces go along and
 /// the pieces stay.
 pub fn grab(ed: &mut Editor, lens: &Lens, handle: Handle, p: Pos2, copy: bool) -> Option<Grab> {
+    if let Some((piece, points)) = ed.shape() {
+        return grab_corners(ed, lens, handle, p, copy, piece.name().into(), points);
+    }
     let at = middle(ed)?;
     let start = match handle {
         Handle::Axis(i) => lens.along(p, at, AXES[i])?,
         Handle::Ring => lens.angle(p, at)?,
-        Handle::Middle => 0.0,
+        _ => 0.0,
     };
     begin(ed, lens, handle, at, start, p, copy)
+}
+
+/// Starts to drag corners of the piece `name`. With `add`, the one under the
+/// mouse goes along with those chosen before.
+fn grab_corners(
+    ed: &mut Editor,
+    lens: &Lens,
+    handle: Handle,
+    p: Pos2,
+    add: bool,
+    name: String,
+    points: Vec<Vec3>,
+) -> Option<Grab> {
+    let which = meant(ed, lens, handle);
+    let mut way = Vec3::ZERO;
+    let mut pivot = chosen_middle(ed, &points).unwrap_or_default();
+    let mut verb = "Move corners of";
+    match handle {
+        Handle::Corner(i) => pivot = points[i],
+        Handle::Side(i) => {
+            let sides = sides_seen(ed.level.get(&name)?, &points, lens);
+            let (_, side, mid) = sides.into_iter().find(|s| s.0 == i)?;
+            // From above it goes level, also a slanted one.
+            way = match lens {
+                Lens::Eye { .. } => side.normal,
+                Lens::Top { .. } => (side.normal * Vec3::new(1.0, 0.0, 1.0)).normalize(),
+            };
+            pivot = mid;
+            verb = "Drag a side of";
+        }
+        _ => {}
+    }
+    let start = match handle {
+        Handle::Axis(i) => lens.along(p, pivot, AXES[i])?,
+        Handle::Side(_) => lens.along(p, pivot, way)?,
+        _ => 0.0,
+    };
+    let floor = match handle {
+        Handle::Corner(_) => lens.on_plane(p, pivot.y)?,
+        _ => pivot,
+    };
+    match handle {
+        // One of those chosen takes the others along.
+        Handle::Corner(i) if ed.corners.contains(&i) => {}
+        Handle::Corner(_) => ed.choose_corners(&which, add),
+        Handle::Side(_) => ed.corners = which,
+        _ => {}
+    }
+    ed.begin_drag(&format!("{verb} {name}"));
+    Some(Grab {
+        tool: Tool::Corners,
+        handle,
+        pivot,
+        from: p,
+        start,
+        floor,
+        corner: pivot,
+        size: Vec3::ONE,
+        names: vec![name],
+        corners: ed.corners.iter().map(|&i| points[i].to_array()).collect(),
+        way,
+    })
 }
 
 /// Starts to drag the selection itself across the floor, at `height`.
@@ -343,11 +514,23 @@ fn begin(
             Tool::Rotate => turning(ed),
             _ => ed.selection.clone(),
         },
+        corners: Vec::new(),
+        way: Vec3::ZERO,
     })
 }
 
-/// The corner of another piece under the mouse.
-fn corner_under(ed: &Editor, lens: &Lens, p: Pos2) -> Option<Vec3> {
+/// The corner of another piece under the mouse, or of the same one, if only
+/// some of its corners are dragged.
+fn corner_under(ed: &Editor, lens: &Lens, grab: &Grab, p: Pos2) -> Option<Vec3> {
+    let still = |c: &Vec3| !grab.corners.contains(&c.to_array());
+    let own: Vec<Vec3> = match grab.names.as_slice() {
+        [one] if !grab.corners.is_empty() => {
+            let piece = ed.drag_base().get(one);
+            let all = piece.map(shape::points).unwrap_or_default();
+            all.into_iter().filter(still).collect()
+        }
+        _ => Vec::new(),
+    };
     let others = ed.level.pieces.iter().filter(|q| {
         !ed.selection.iter().any(|n| n == q.name())
             && !matches!(q, Piece::Opening(_))
@@ -357,6 +540,7 @@ fn corner_under(ed: &Editor, lens: &Lens, p: Pos2) -> Option<Vec3> {
     });
     others
         .flat_map(|q| corners(&ed.level, q))
+        .chain(own)
         .filter_map(|c| Some((lens.to_screen(c)?.distance(p), c)))
         .filter(|(d, _)| *d < CORNER_NEAR)
         .min_by(|a, b| a.0.total_cmp(&b.0))
@@ -375,7 +559,7 @@ pub fn drag(ed: &mut Editor, lens: &Lens, grab: &Grab, p: Pos2, to_corner: bool)
 
 fn shift(ed: &mut Editor, lens: &Lens, grab: &Grab, p: Pos2, to_corner: bool) {
     let step = ed.step();
-    let corner = to_corner.then(|| corner_under(ed, lens, p)).flatten();
+    let corner = to_corner.then(|| corner_under(ed, lens, grab, p)).flatten();
     ed.snapped_to = corner;
     let by = match (grab.handle, corner) {
         (Handle::Axis(i), Some(c)) => AXES[i] * (c - grab.corner),
@@ -384,6 +568,13 @@ fn shift(ed: &mut Editor, lens: &Lens, grab: &Grab, p: Pos2, to_corner: bool) {
                 return;
             };
             AXES[i] * snap(t - grab.start, step)
+        }
+        (Handle::Side(_), Some(c)) => grab.way * (c - grab.corner).dot(grab.way),
+        (Handle::Side(_), None) => {
+            let Some(t) = lens.along(p, grab.pivot, grab.way) else {
+                return;
+            };
+            grab.way * snap(t - grab.start, step)
         }
         (_, Some(c)) => {
             let by = c - grab.corner;
@@ -401,6 +592,22 @@ fn shift(ed: &mut Editor, lens: &Lens, grab: &Grab, p: Pos2, to_corner: bool) {
             Vec3::new(snap(d.x, step), 0.0, snap(d.z, step))
         }
     };
+    if !grab.corners.is_empty() {
+        let refused = ed.drag_to(&[Command::MoveCorners {
+            name: grab.names[0].clone(),
+            corners: grab.corners.clone(),
+            by: by.to_array(),
+        }]);
+        let says = match grab.handle {
+            Handle::Side(_) => {
+                let t = tidy(by.dot(grab.way));
+                format!("{} m {}", t.abs(), if t < 0.0 { "in" } else { "out" })
+            }
+            _ => say_way(by),
+        };
+        ed.drag_says(refused.unwrap_or(says), None);
+        return;
+    }
     let names = grab.names.clone();
     ed.drag_to(&[Command::Move {
         names,
@@ -517,9 +724,21 @@ pub fn paint(
         None => mouse.and_then(|p| hit(ed, lens, p)),
     };
     let dark = Color32::from_black_alpha(150);
+    // The points of a curve are not the corners of a solid.
+    if let Some((piece, points)) = ed.shape()
+        && !matches!(piece, Piece::Curve(_))
+        && let Some(hull) = blockout_core::hull::Hull::new(&points)
+    {
+        for [a, b] in hull.edges {
+            if let (Some(a), Some(b)) = (lens.to_screen(a), lens.to_screen(b)) {
+                painter.line_segment([a, b], Stroke::new(1.5, COLORS[2]));
+            }
+        }
+    }
     for h in handles(ed, lens) {
         // Only the handle in use stays while it is dragged.
-        if held.is_some() && hot != Some(h.handle) && hot != Some(Handle::Middle) {
+        let corner = matches!(h.handle, Handle::Corner(_));
+        if held.is_some() && !corner && hot != Some(h.handle) && hot != Some(Handle::Middle) {
             continue;
         }
         let on = hot == Some(h.handle);
@@ -527,7 +746,9 @@ pub fn paint(
             _ if on => HOT,
             Handle::Axis(i) => COLORS[i],
             Handle::Ring => COLORS[1],
-            Handle::Middle => Color32::WHITE,
+            Handle::Corner(i) if ed.corners.contains(&i) => HOT,
+            Handle::Side(_) => Color32::from_rgb(120, 190, 255),
+            Handle::Middle | Handle::Corner(_) => Color32::WHITE,
         };
         let line = Stroke::new(if on { 4.0 } else { 3.0 }, color);
         let edge = Stroke::new(line.width + 2.5, dark);
@@ -537,6 +758,15 @@ pub fn paint(
                     Rect::from_center_size(h.line[0], Vec2::splat(if on { 14.0 } else { 12.0 }));
                 let stroke = Stroke::new(1.5, dark);
                 painter.rect(r, 2.0, color, stroke, egui::StrokeKind::Outside);
+            }
+            Handle::Corner(_) => {
+                let r = Rect::from_center_size(h.line[0], Vec2::splat(if on { 11.0 } else { 8.0 }));
+                let stroke = Stroke::new(1.5, dark);
+                painter.rect(r, 1.0, color, stroke, egui::StrokeKind::Outside);
+            }
+            Handle::Side(_) => {
+                let r = if on { 6.5 } else { 5.0 };
+                painter.circle(h.line[0], r, color, Stroke::new(1.5, dark));
             }
             Handle::Axis(_) => {
                 let (a, b) = (h.line[0], h.line[1]);

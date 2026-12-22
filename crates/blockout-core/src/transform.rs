@@ -102,6 +102,17 @@ impl Piece {
         }
     }
 
+    /// Makes a piece that is a box fill `b`.
+    pub(crate) fn set_box(&mut self, b: &Aabb) {
+        let (mid, size) = (b.center(), b.size());
+        if let Some([x, y, z]) = self.place_mut() {
+            (*x, *y, *z) = (round(mid.x), round(b.min.y), round(mid.z));
+        }
+        if let Some([w, h, d]) = self.box_mut() {
+            (*w, *h, *d) = (round(size.x), round(size.y), round(size.z));
+        }
+    }
+
     /// Its size along x, y and z, if scaling can change it. An opening has
     /// none across its wall. Markers, lamps and notes have no size.
     pub fn size(&self) -> Option<[f32; 3]> {

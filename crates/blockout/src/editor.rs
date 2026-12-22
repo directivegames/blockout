@@ -10,6 +10,7 @@ use blockout_core::command::{Command, History};
 use blockout_core::geom::{Aabb, Built, build, piece_bounds};
 use blockout_core::hull::Hull;
 use blockout_core::level::{Level, MarkerType, Piece, Preset, Role};
+use blockout_core::shape;
 use blockout_core::{Floor, Floors, Pictures, Report, check};
 use glam::{Vec2, Vec3};
 
@@ -22,6 +23,8 @@ pub enum Tool {
     Rotate,
     Scale,
     Room,
+    /// Works on the corners and sides of one piece.
+    Corners,
     Block,
     Ramp,
     Stairs,
@@ -45,6 +48,7 @@ impl Tool {
             Tool::Move => "Move",
             Tool::Rotate => "Rotate",
             Tool::Scale => "Scale",
+            Tool::Corners => "Corners",
             Tool::Room => "Room",
             Tool::Block => "Block",
             Tool::Ramp => "Ramp",
@@ -71,7 +75,10 @@ impl Tool {
 
     /// The tool works on the pieces there are; the others make new ones.
     pub fn is_hand(self) -> bool {
-        matches!(self, Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale)
+        matches!(
+            self,
+            Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale | Tool::Corners
+        )
     }
 
     /// The key that picks it, as shown.
@@ -81,6 +88,7 @@ impl Tool {
             Tool::Move => "W",
             Tool::Rotate => "E",
             Tool::Scale => "R",
+            Tool::Corners => "Tab",
             Tool::Room => "Shift+R",
             Tool::Block => "B",
             Tool::Stairs => "T",
@@ -115,6 +123,9 @@ impl Tool {
             }
             Tool::Rotate => "Drag the ring. Boxes and rooms turn by 90°, the rest by any angle.",
             Tool::Scale => "Drag a bar for one side, or the middle for all of them.",
+            Tool::Corners => {
+                "Drag a corner, or the round dot of a side. Click or draw a box to choose several. Tab when done."
+            }
             Tool::Room => "A floor and four walls. Drag out its footprint in the plan view.",
             Tool::Block => {
                 "A box: a crate, a table, cover, a platform. Drag out its footprint in the plan view."
@@ -258,6 +269,11 @@ pub struct Editor {
     pub tool: Tool,
     /// The tool to go back to once a new piece is made.
     pub hand: Tool,
+    /// The tool to go back to from [`Tool::Corners`].
+    before_corners: Tool,
+    /// The chosen corners of the selected piece, by their place in
+    /// [`blockout_core::shape::points`].
+    pub corners: Vec<usize>,
     /// Drags go by steps of the grid.
     pub snap: bool,
     /// The same, or the opposite while X is held. Set for every frame.
@@ -344,6 +360,8 @@ impl Editor {
             selection: Vec::new(),
             tool: Tool::Move,
             hand: Tool::Move,
+            before_corners: Tool::Move,
+            corners: Vec::new(),
             snap: true,
             snapping: true,
             snapped_to: None,
@@ -429,6 +447,8 @@ impl Editor {
         self.built = build(&self.level);
         self.checks_old = !same_to_checks(&self.level, &self.checked);
         self.selection.retain(|n| self.level.find(n).is_some());
+        let count = self.shape().map_or(0, |(_, points)| points.len());
+        self.corners.retain(|i| *i < count);
         self.floors = Floors::of(&self.level);
         if let Some(shown) = &self.floor {
             // Renamed or gone: the one at its height takes its place.
@@ -722,9 +742,63 @@ impl Editor {
 
     /// Takes a tool in hand.
     pub fn pick(&mut self, tool: Tool) {
+        if tool == Tool::Corners && self.hand != Tool::Corners {
+            self.before_corners = self.hand;
+        }
+        self.corners.clear();
         self.tool = tool;
         if tool.is_hand() {
             self.hand = tool;
+        }
+    }
+
+    /// Starts to work on the corners of the selected piece, or is done with
+    /// them.
+    pub fn toggle_corners(&mut self) {
+        if self.tool == Tool::Corners {
+            return self.pick(self.before_corners);
+        }
+        // Of several, the one selected last.
+        let with = |n: &&String| {
+            let piece = self.level.get(n);
+            piece.is_some_and(|p| !shape::points(p).is_empty())
+        };
+        match self.selection.iter().rev().find(with).cloned() {
+            Some(name) => {
+                self.select(Some(&name), false);
+                self.pick(Tool::Corners);
+            }
+            None => {
+                self.say("Select a room, block, ramp, brush or arch first: Tab shows its corners.")
+            }
+        }
+    }
+
+    /// The piece whose corners are worked on, and where they are.
+    pub fn shape(&self) -> Option<(&Piece, Vec<Vec3>)> {
+        if self.tool != Tool::Corners {
+            return None;
+        }
+        let [name] = self.selection.as_slice() else {
+            return None;
+        };
+        let piece = self.level.get(name)?;
+        let points = shape::points(piece);
+        (!points.is_empty()).then_some((piece, points))
+    }
+
+    /// Chooses corners, or with `add` turns them on or off among the chosen.
+    pub fn choose_corners(&mut self, which: &[usize], add: bool) {
+        if !add {
+            self.corners = which.to_vec();
+        } else if which.iter().all(|i| self.corners.contains(i)) {
+            self.corners.retain(|i| !which.contains(i));
+        } else {
+            for i in which {
+                if !self.corners.contains(i) {
+                    self.corners.push(*i);
+                }
+            }
         }
     }
 
@@ -734,13 +808,18 @@ impl Editor {
     }
 
     /// Sets the level to the drag's start plus `commands`.
-    pub fn drag_to(&mut self, commands: &[Command]) {
-        let Some(drag) = &self.drag else { return };
+    /// If they cannot be done it stays as it is, and this says why.
+    pub fn drag_to(&mut self, commands: &[Command]) -> Option<String> {
+        let drag = self.drag.as_ref()?;
         let mut next = drag.base.clone();
-        if blockout_core::command::apply_all(&mut next, commands).is_ok() && next != self.level {
+        if let Err(err) = blockout_core::command::apply_all(&mut next, commands) {
+            return Some(err.root_cause().to_string());
+        }
+        if next != self.level {
             self.level = next;
             self.changed();
         }
+        None
     }
 
     pub fn end_drag(&mut self) {
@@ -756,6 +835,15 @@ impl Editor {
             return;
         }
         self.last_copy = drag.copied.or(self.last_copy);
+        for name in &self.selection {
+            if let (Some(was), Some(Piece::Brush(_))) =
+                (drag.before.get(name), self.level.get(name))
+                && !matches!(was, Piece::Brush(_))
+            {
+                let text = format!("{name} is a brush now: a {} has no such shape.", was.kind());
+                self.notice = Some((text, Instant::now()));
+            }
+        }
         self.history.push(&drag.label, drag.before);
     }
 
@@ -768,6 +856,21 @@ impl Editor {
         self.level = drag.before;
         self.selection = drag.selection;
         self.changed();
+    }
+
+    /// A click in a view on the piece `name`, or on nothing.
+    pub fn click(&mut self, name: Option<&str>, add: bool) {
+        // With its corners in hand, a piece stays selected until another
+        // one is clicked.
+        if let Some((piece, _)) = self.shape() {
+            if name.is_none_or(|n| n == piece.name()) {
+                self.corners.clear();
+            } else {
+                self.select(name, false);
+            }
+            return;
+        }
+        self.select(name, add);
     }
 
     pub fn select(&mut self, name: Option<&str>, add: bool) {
@@ -783,6 +886,7 @@ impl Editor {
             None if !add => self.selection.clear(),
             None => {}
         }
+        self.corners.clear();
         self.follow_selection();
         self.scene_version += 1;
     }
@@ -792,6 +896,7 @@ impl Editor {
     pub fn select_all(&mut self, mut names: Vec<String>) {
         names.retain(|n| self.level.find(n).is_some());
         self.selection = names;
+        self.corners.clear();
         self.follow_selection();
         self.scene_version += 1;
     }
@@ -822,12 +927,35 @@ impl Editor {
         if self.selection.is_empty() {
             return;
         }
+        if !self.corners.is_empty() {
+            return self.delete_corners();
+        }
         let names = self.selection.clone();
         self.seal();
         self.run(
             &format!("Delete {}", names.join(", ")),
             vec![Command::Delete { names }],
         );
+    }
+
+    /// Takes the chosen corners out of a brush.
+    fn delete_corners(&mut self) {
+        let Some((Piece::Brush(b), _)) = self.shape() else {
+            return self.say("Only a brush can lose corners. Move one of them and it is one.");
+        };
+        let (name, mut points) = (b.name.clone(), b.points.clone());
+        let mut i = 0;
+        points.retain(|_| {
+            i += 1;
+            !self.corners.contains(&(i - 1))
+        });
+        let fields = serde_json::json!({ "points": points });
+        let fields = fields.as_object().cloned().unwrap_or_default();
+        self.seal();
+        let label = format!("Delete corners of {name}");
+        if self.run(&label, vec![Command::Set { name, fields }]) {
+            self.corners.clear();
+        }
     }
 
     pub fn duplicate_selection(&mut self) {
@@ -868,6 +996,17 @@ impl Editor {
     }
 
     pub fn nudge(&mut self, by: [f32; 3]) {
+        if let Some((piece, points)) = self.shape()
+            && !self.corners.is_empty()
+        {
+            let name = piece.name().to_string();
+            let corners = self.corners.iter().map(|&i| points[i].to_array()).collect();
+            self.run(
+                "Nudge corners",
+                vec![Command::MoveCorners { name, corners, by }],
+            );
+            return;
+        }
         if self.selection.is_empty() {
             return;
         }

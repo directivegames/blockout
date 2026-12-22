@@ -578,6 +578,7 @@ object with \"op\": \
 {\"op\":\"duplicate\",\"names\":[\"hall\"],\"by\":[12,0,0]}, \
 {\"op\":\"rotate\",\"names\":[\"hall\",\"crate_1\"],\"degrees\":90} (clockwise from above; about: [x,z]), \
 {\"op\":\"scale\",\"names\":[\"crate_1\"],\"by\":[2,1,1]}, \
+{\"op\":\"move_corners\",\"name\":\"crate_1\",\"corners\":[[1,2,1]],\"by\":[0.5,0,0]} (corners by their place in the level; a block becomes a brush), \
 {\"op\":\"clear\"} (deletes everything; put the adds after it to replace a level in one step), \
 {\"op\":\"set_floor\",\"name\":\"Ground\",\"to\":\"Cellar\"}, {\"op\":\"add_floor\",\"name\":\"Upper\",\"y\":4}. \
 More, with their fields in blockout_schema: player, remove_floor, set_material, and the pieces ramp, \
