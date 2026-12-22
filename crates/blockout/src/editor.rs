@@ -205,6 +205,8 @@ pub struct Editor {
     pub show_reach: bool,
     pub drag: Option<Drag>,
     pub plan_drag: Option<crate::plan_view::PlanDrag>,
+    /// What the plan view drew last.
+    pub plan_layer: Option<crate::plan_view::Layer>,
     pub drag3: Option<crate::view3d::Drag3>,
     /// A short message for the status bar, and when it was set.
     pub notice: Option<(String, Instant)>,
@@ -274,6 +276,7 @@ impl Editor {
             show_reach: true,
             drag: None,
             plan_drag: None,
+            plan_layer: None,
             drag3: None,
             notice: None,
             scene_version: 1,

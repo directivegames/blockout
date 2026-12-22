@@ -1800,8 +1800,66 @@ fn route(from: &[Came], pos: &dyn Fn(u32) -> Vec3, start: u32, goal: u32, p: &Pl
     }
 }
 
+/// Places side by side from west to east, at one height, that the player can
+/// all reach or all not: the middles of the first and the last.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Strip {
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub reached: bool,
+}
+
+/// Joins the places of [`Report::cells`] into strips. A large level has
+/// hundreds of thousands of them, too many to draw one by one.
+pub fn strips(cells: impl IntoIterator<Item = ([f32; 3], bool)>, size: f32) -> Vec<Strip> {
+    let line = |p: &[f32; 3]| [p[1], p[2]].map(|v| (v * 1000.0).round() as i64);
+    let mut cells: Vec<_> = cells.into_iter().collect();
+    cells.sort_unstable_by(|(a, ra), (b, rb)| {
+        let by_line = (ra, line(a)).cmp(&(rb, line(b)));
+        by_line.then(a[0].total_cmp(&b[0]))
+    });
+    let mut out: Vec<Strip> = Vec::new();
+    for (p, reached) in cells {
+        if let Some(s) = out.last_mut()
+            && s.reached == reached
+            && line(&s.to) == line(&p)
+            && p[0] - s.to[0] < size * 1.01
+        {
+            s.to = p;
+            continue;
+        }
+        out.push(Strip {
+            from: p,
+            to: p,
+            reached,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn places_side_by_side_become_one_strip() {
+        let at = |x: f32, y: f32, z: f32, ok| ([x, y, z], ok);
+        let cells = [
+            at(0.5, 0.0, 0.0, true),
+            at(0.25, 0.0, 0.0, true),
+            // Seen twice, then a gap, another height, another row.
+            at(0.25, 0.0, 0.0, true),
+            at(1.0, 0.0, 0.0, true),
+            at(0.75, 1.0, 0.0, true),
+            at(0.75, 0.0, 0.25, true),
+            // One the player can not reach.
+            at(0.75, 0.0, 0.0, false),
+        ];
+        let got = strips(cells, 0.25);
+        assert_eq!(got.len(), 5, "{got:?}");
+        let long = got.iter().find(|s| s.from[0] == 0.25).unwrap();
+        assert_eq!(long.to, [0.5, 0.0, 0.0]);
+        assert_eq!(got.iter().filter(|s| !s.reached).count(), 1);
+    }
+
     use super::*;
     use crate::level::{Block, Cut, Dir, Opening, Preset, Room, Stairs};
 

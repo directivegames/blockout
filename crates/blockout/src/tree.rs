@@ -3,6 +3,7 @@
 //! and goes where you click. After a click in it the arrow keys walk it.
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use blockout_core::level::Piece;
 use egui::{Key, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -41,6 +42,9 @@ pub struct Tree {
     seen: Option<Node>,
     /// Where the panel is.
     rect: Option<Rect>,
+    /// The lines drawn last, with the level's version and the closed nodes
+    /// they were made from.
+    kept: Option<(u64, HashSet<Node>, Rc<[Row]>)>,
 }
 
 const ROW: f32 = 22.0;
@@ -80,7 +84,20 @@ fn parent(ed: &Editor, node: &Node) -> Option<Node> {
 }
 
 impl Tree {
-    /// The lines on screen, from the top.
+    /// The lines, made anew only when the level has changed.
+    fn kept_rows(&mut self, ed: &Editor) -> Rc<[Row]> {
+        if let Some((version, closed, rows)) = &self.kept
+            && *version == ed.scene_version
+            && *closed == self.closed
+        {
+            return rows.clone();
+        }
+        let rows: Rc<[Row]> = self.rows(ed).into();
+        self.kept = Some((ed.scene_version, self.closed.clone(), rows.clone()));
+        rows
+    }
+
+    /// The lines, from the top.
     fn rows(&self, ed: &Editor) -> Vec<Row> {
         let mut rows = Vec::new();
         let mut add = |node: Node, depth, icon, detail, has_more: bool| {
@@ -226,9 +243,22 @@ impl Tree {
         let mut click = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                for row in self.rows(ed) {
+            .show_viewport(ui, |ui, view| {
+                // Only the lines on screen: a large level has thousands.
+                let rows = self.kept_rows(ed);
+                ui.set_height(rows.len() as f32 * ROW);
+                let all = ui.max_rect();
+                let place = |i: usize| {
+                    let at = pos2(all.left(), all.top() + i as f32 * ROW);
+                    Rect::from_min_size(at, vec2(all.width(), ROW))
+                };
+                if moved && let Some(i) = rows.iter().position(|r| r.node == here) {
+                    ui.scroll_to_rect(place(i), None);
+                }
+                let first = (view.top() / ROW) as usize;
+                let last = (view.bottom() / ROW).ceil() as usize;
+                let on_screen = rows.iter().enumerate().skip(first);
+                for (i, row) in on_screen.take(last.saturating_sub(first)) {
                     let selected = match &row.node {
                         Node::Piece(name) => ed.selection.contains(name),
                         node => *node == here,
@@ -238,10 +268,7 @@ impl Tree {
                         around: row.node == floor,
                         keys: self.focused && row.node == here,
                     };
-                    let (resp, arrow) = line(ui, &row, look);
-                    if moved && row.node == here {
-                        resp.scroll_to_me(None);
-                    }
+                    let (resp, arrow) = line(ui, place(i), row, look);
                     if resp.secondary_clicked() {
                         let picked =
                             matches!(&row.node, Node::Piece(n) if ed.selection.contains(n));
@@ -258,7 +285,7 @@ impl Tree {
                     let on_arrow = resp
                         .interact_pointer_pos()
                         .is_some_and(|p| p.x >= arrow.left() && p.x < arrow.right());
-                    click = Some((row.node, row.open, on_arrow, resp.double_clicked()));
+                    click = Some((row.node.clone(), row.open, on_arrow, resp.double_clicked()));
                 }
             });
         let Some((node, open, on_arrow, twice)) = click else {
@@ -332,9 +359,9 @@ struct Highlight {
 }
 
 /// Draws one line over the whole width. Gives its triangle's place too.
-fn line(ui: &mut egui::Ui, row: &Row, light: Highlight) -> (egui::Response, Rect) {
+fn line(ui: &mut egui::Ui, rect: Rect, row: &Row, light: Highlight) -> (egui::Response, Rect) {
     let look = style::look(ui.ctx());
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(&row.node), Sense::click());
     let name = match &row.node {
         Node::AllFloors => "Floors",
         Node::Floor(name) | Node::Piece(name) => name,
@@ -344,9 +371,6 @@ fn line(ui: &mut egui::Ui, row: &Row, light: Highlight) -> (egui::Response, Rect
     });
     let left = rect.left() + 2.0 + row.depth as f32 * INDENT;
     let arrow = Rect::from_min_size(pos2(left, rect.top()), vec2(ARROW, ROW));
-    if !ui.is_rect_visible(rect) {
-        return (resp, arrow);
-    }
     let painter = ui.painter_at(rect);
     let visuals = ui.visuals();
     if light.selected {

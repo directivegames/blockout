@@ -2,7 +2,7 @@
 //! are picked, moved and resized here, and new ones drawn out with the
 //! tools.
 
-use blockout_core::check::Severity;
+use blockout_core::check::{Severity, strips};
 use blockout_core::command::Command;
 use blockout_core::geom::{Shape, piece_bounds, ride};
 use blockout_core::level::{
@@ -82,28 +82,110 @@ pub fn frame(ed: &mut Editor, rect: Rect) {
     }
 }
 
-/// Draws the view. `trails` also shows where the player went.
-pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
-    let id = egui::Id::unique("plan_view");
-    let resp = ui.interact(rect, id, Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
-    ed.plan_rect = Some(rect);
-    let v = View {
-        rect,
-        center: ed.plan.center,
-        scale: ed.plan.scale,
-    };
-    let look = style::look(ui.ctx());
-    painter.rect_filled(rect, 0.0, look.plan);
-    grid(&painter, &v, &look);
+/// What the picture in [`Layer`] depends on.
+#[derive(Clone, PartialEq)]
+struct Drawn {
+    version: u64,
+    scale: f32,
+    pixels_per_point: f32,
+    floor: Option<usize>,
+    cut: Option<f32>,
+    /// The floor below, the reach, and the blockers.
+    shows: [bool; 3],
+    selection: Vec<String>,
+    muted: Color32,
+}
 
+/// The solids, the floor below and the reach, as drawn last. A large level
+/// has too many to draw them anew for every frame.
+pub struct Layer {
+    of: Drawn,
+    mesh: std::sync::Arc<egui::Mesh>,
+    /// Where the middle of the world is on screen.
+    middle: Pos2,
+    /// The part of the screen it was drawn for: more than shows, so there
+    /// is some room to pan.
+    area: Rect,
+}
+
+#[cfg(test)]
+impl Layer {
+    pub fn mesh(&self) -> std::sync::Arc<egui::Mesh> {
+        self.mesh.clone()
+    }
+}
+
+/// Draws the solids, the floor below and the reach.
+fn base(painter: &egui::Painter, ed: &mut Editor, v: &View, look: &style::Look, fresh: f32) {
+    let pixels_per_point = painter.pixels_per_point();
+    let of = Drawn {
+        version: ed.scene_version,
+        scale: v.scale,
+        pixels_per_point,
+        floor: ed.floor_shown(),
+        cut: ed.cut,
+        shows: [ed.show_below, ed.show_reach, ed.hide_blockers],
+        selection: ed.selection.clone(),
+        muted: look.muted,
+    };
+    let middle = v.to_screen(0.0, 0.0);
+    if let Some(layer) = &mut ed.plan_layer
+        && layer.of == of
+    {
+        // Moved by whole pixels, so that thin lines stay sharp.
+        let by = ((middle - layer.middle) * pixels_per_point).round() / pixels_per_point;
+        if layer.area.translate(by).contains_rect(v.rect) {
+            if by != Vec2::ZERO {
+                std::sync::Arc::make_mut(&mut layer.mesh).translate(by);
+                layer.middle += by;
+                layer.area = layer.area.translate(by);
+            }
+            painter.add(egui::Shape::Mesh(layer.mesh.clone()));
+            return;
+        }
+    }
+    let area = v.rect.expand2(v.rect.size() / 2.0);
+    let options = painter.ctx().tessellation_options(|o| *o);
+    let mut tessellator =
+        egui::epaint::Tessellator::new(pixels_per_point, options, [1, 1], Vec::new());
+    tessellator.set_clip_rect(area);
+    let mut mesh = egui::Mesh::default();
+    // Solids beside each other need no soft edges, which would show as seams.
+    let mut hard = egui::epaint::Tessellator::new(
+        pixels_per_point,
+        egui::epaint::TessellationOptions {
+            feathering: false,
+            ..options
+        },
+        [1, 1],
+        Vec::new(),
+    );
+    hard.set_clip_rect(area);
+    for shape in base_shapes(ed, v, look, fresh, area) {
+        match shape {
+            egui::Shape::Path(_) => hard.tessellate_shape(shape, &mut mesh),
+            _ => tessellator.tessellate_shape(shape, &mut mesh),
+        }
+    }
+    let mesh = std::sync::Arc::new(mesh);
+    painter.add(egui::Shape::Mesh(mesh.clone()));
+    ed.plan_layer = Some(Layer {
+        of,
+        mesh,
+        middle,
+        area,
+    });
+}
+
+fn base_shapes(
+    ed: &Editor,
+    v: &View,
+    look: &style::Look,
+    fresh: f32,
+    area: Rect,
+) -> Vec<egui::Shape> {
+    let mut out: Vec<egui::Shape> = Vec::new();
     let shown = ed.floor_shown();
-    let on_floor = |p: &Piece| ed.on_floor(p);
-    let height_shown = |y: f32| shown.is_none_or(|f| ed.floors.at(y) == f);
-    // A line between floors shows on both.
-    let line_shown = |a: [f32; 3], b: [f32; 3]| height_shown(a[1]) || height_shown(b[1]);
-    // What the checks found fades once the level has changed.
-    let fresh = if ed.checks_old { 0.35 } else { 1.0 };
 
     // Shapes, lower first.
     let mut solids: Vec<_> = ed
@@ -125,6 +207,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
     });
     for s in &solids {
         let b = s.shape.bounds();
+        if !v
+            .rect_world(b.min.x, b.min.z, b.max.x, b.max.z)
+            .intersects(area)
+        {
+            continue;
+        }
         let t = if hi > lo {
             (b.max.y - lo) / (hi - lo)
         } else {
@@ -139,23 +227,44 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
         match &s.shape {
             Shape::Box(b) | Shape::Wedge { b, .. } => {
                 let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
-                painter.rect(r, 0.0, fill, line, StrokeKind::Inside);
+                out.push(
+                    egui::epaint::RectShape::new(r, 0.0, fill, line, StrokeKind::Inside).into(),
+                );
                 if let Shape::Wedge { up, .. } = &s.shape {
-                    chevron(&painter, r, *up, color(base, 0.4));
+                    chevron(&mut out, r, *up, color(base, 0.4));
                 }
             }
             Shape::Cylinder {
                 base: c, radius, ..
             } => {
                 let p = v.to_screen(c.x, c.z);
-                painter.circle(p, radius * v.scale, fill, line);
+                out.push(
+                    egui::epaint::CircleShape {
+                        center: p,
+                        radius: radius * v.scale,
+                        fill,
+                        stroke: line,
+                    }
+                    .into(),
+                );
             }
             Shape::Hull(h) => {
                 let pts = h.outline.iter().map(|p| v.to_screen(p.x, p.y)).collect();
-                painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+                out.push(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+                // Upright edges are points from above, and the top and the
+                // bottom of a wall are one line.
+                let mut lines: Vec<[[i32; 2]; 2]> = Vec::with_capacity(h.edges.len());
                 for [a, b] in &h.edges {
-                    let ends = [v.to_screen(a.x, a.z), v.to_screen(b.x, b.z)];
-                    painter.line_segment(ends, line);
+                    let at = |p: &Vec3| [p.x, p.z].map(|v| (v * 1000.0).round() as i32);
+                    let (a, b) = (at(a), at(b));
+                    let one = [a.min(b), a.max(b)];
+                    if a != b && !lines.contains(&one) {
+                        lines.push(one);
+                    }
+                }
+                for one in lines {
+                    let ends = one.map(|[x, z]| v.to_screen(x as f32 / 1000.0, z as f32 / 1000.0));
+                    out.push(egui::Shape::line_segment(ends, line));
                 }
             }
         }
@@ -174,26 +283,59 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
                 && let Some(b) = piece_bounds(&ed.level, p)
             {
                 let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
-                dashed(&painter, r, Stroke::new(1.0, look.muted));
+                if r.intersects(area) {
+                    out.extend(dashes(r, Stroke::new(1.0, look.muted)));
+                }
             }
         }
     }
 
     // Reach: unreachable places in red (reachable ones are the norm).
     if ed.show_reach {
-        let half = ed.report.cell / 2.0;
-        for (p, ok) in &ed.report.cells {
-            if *ok || ed.cut.is_some_and(|c| p[1] >= c) || !height_shown(p[1]) {
-                continue;
+        let size = ed.report.cell;
+        let half = size / 2.0;
+        let red = Color32::from_rgba_unmultiplied(230, 40, 40, 90).gamma_multiply(fresh);
+        let cells = ed.report.cells.iter().filter(|(p, ok)| {
+            !*ok && !ed.cut.is_some_and(|c| p[1] >= c)
+                && shown.is_none_or(|f| ed.floors.at(p[1]) == f)
+        });
+        // From above, height makes no difference.
+        let flat = cells.map(|(p, ok)| ([p[0], 0.0, p[2]], *ok));
+        for s in strips(flat, size) {
+            let (z, x0, x1) = (s.from[2], s.from[0] - half, s.to[0] + half);
+            let r = v.rect_world(x0, z - half, x1, z + half);
+            if r.intersects(area) {
+                out.push(egui::Shape::rect_filled(r, 0.0, red));
             }
-            let r = v.rect_world(p[0] - half, p[2] - half, p[0] + half, p[2] + half);
-            painter.rect_filled(
-                r,
-                0.0,
-                Color32::from_rgba_unmultiplied(230, 40, 40, 90).gamma_multiply(fresh),
-            );
         }
     }
+    out
+}
+
+/// Draws the view. `trails` also shows where the player went.
+pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
+    let id = egui::Id::unique("plan_view");
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+    ed.plan_rect = Some(rect);
+    let v = View {
+        rect,
+        center: ed.plan.center,
+        scale: ed.plan.scale,
+    };
+    let look = style::look(ui.ctx());
+    painter.rect_filled(rect, 0.0, look.plan);
+    grid(&painter, &v, &look);
+
+    // What the checks found fades once the level has changed.
+    let fresh = if ed.checks_old { 0.35 } else { 1.0 };
+    base(&painter, ed, &v, &look, fresh);
+
+    let shown = ed.floor_shown();
+    let on_floor = |p: &Piece| ed.on_floor(p);
+    let height_shown = |y: f32| shown.is_none_or(|f| ed.floors.at(y) == f);
+    // A line between floors shows on both.
+    let line_shown = |a: [f32; 3], b: [f32; 3]| height_shown(a[1]) || height_shown(b[1]);
 
     // Jump pads, teleporters and lifts, and where they go.
     for p in ed.level.pieces.iter().filter(|p| on_floor(p)) {
@@ -323,12 +465,6 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
         }
     }
     for p in ed.level.pieces.iter().filter(|p| on_floor(p)) {
-        let Some(b) = piece_bounds(&ed.level, p) else {
-            continue;
-        };
-        if ed.cut.is_some_and(|c| b.min.y >= c) {
-            continue;
-        }
         let text = match p {
             _ if let Some(to) = ed.floors.way_up(p) => {
                 format!("Up to {}", ed.floors.list()[to].name)
@@ -341,6 +477,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
             other if v.scale > 14.0 => other.name().to_string(),
             _ => continue,
         };
+        let Some(b) = piece_bounds(&ed.level, p) else {
+            continue;
+        };
+        if ed.cut.is_some_and(|c| b.min.y >= c) {
+            continue;
+        }
         let at = match p {
             Piece::Room(r) => v.to_screen(r.x, r.z - r.d / 2.0) + Vec2::new(0.0, 22.0),
             Piece::Marker(m) => {
@@ -958,6 +1100,10 @@ fn grid(painter: &egui::Painter, v: &View, look: &Look) {
 }
 
 fn dashed(painter: &egui::Painter, r: Rect, line: Stroke) {
+    painter.extend(dashes(r, line));
+}
+
+fn dashes(r: Rect, line: Stroke) -> Vec<egui::Shape> {
     let corners = [
         r.left_top(),
         r.right_top(),
@@ -965,17 +1111,17 @@ fn dashed(painter: &egui::Painter, r: Rect, line: Stroke) {
         r.left_bottom(),
         r.left_top(),
     ];
-    painter.extend(egui::Shape::dashed_line(&corners, line, 6.0, 4.0));
+    egui::Shape::dashed_line(&corners, line, 6.0, 4.0)
 }
 
-fn chevron(painter: &egui::Painter, r: Rect, up: Dir, col: Color32) {
+fn chevron(out: &mut Vec<egui::Shape>, r: Rect, up: Dir, col: Color32) {
     let (dx, dz) = up.vector();
     let d = Vec2::new(dx, dz) * (r.width().min(r.height()) * 0.25).max(4.0);
     let side = Vec2::new(-d.y, d.x) * 0.6;
     for k in [-0.6f32, 0.2] {
         let base = r.center() + d * k;
         let tip = base + d * 0.6;
-        painter.add(egui::Shape::line(
+        out.push(egui::Shape::line(
             vec![base + side, tip, base - side],
             Stroke::new(1.5, col),
         ));

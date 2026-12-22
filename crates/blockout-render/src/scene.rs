@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use blockout_core::check::strips;
 use blockout_core::geom::{Aabb, Mesh, Part, Shape, piece_bounds, ride};
 use blockout_core::hull::curve_sheet;
 use blockout_core::level::{MarkerType, Piece, Role};
@@ -392,20 +393,20 @@ pub fn build(input: &SceneInput) -> Geometry {
     }
 
     if let Some((cells, size)) = input.cells {
-        let h = size * 0.45;
-        for (p, reached) in cells {
-            let p = Vec3::from(*p) + Vec3::Y * 0.03;
-            let c = if *reached {
+        let h = size / 2.0;
+        for s in strips(cells.iter().copied(), size) {
+            let [a, b] = [s.from, s.to].map(|p| Vec3::from(p) + Vec3::Y * 0.03);
+            let c = if s.reached {
                 [0.05, 0.75, 0.2, 0.22]
             } else {
                 [0.9, 0.1, 0.08, 0.28]
             };
             g.overlay.quad(
                 [
-                    p + Vec3::new(-h, 0.0, h),
-                    p + Vec3::new(h, 0.0, h),
-                    p + Vec3::new(h, 0.0, -h),
-                    p + Vec3::new(-h, 0.0, -h),
+                    a + Vec3::new(-h, 0.0, h),
+                    b + Vec3::new(h, 0.0, h),
+                    b + Vec3::new(h, 0.0, -h),
+                    a + Vec3::new(-h, 0.0, -h),
                 ],
                 c,
             );

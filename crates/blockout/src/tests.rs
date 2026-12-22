@@ -960,6 +960,32 @@ fn a_file_with_several_levels_asks_which_and_escape_closes_the_list() {
 }
 
 #[test]
+fn the_plan_is_drawn_anew_only_when_something_changes() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let mesh = |rig: &mut Rig| rig.ed().plan_layer.as_ref().unwrap().mesh();
+    let first = mesh(&mut rig);
+    rig.step(3);
+    assert!(std::sync::Arc::ptr_eq(&first, &mesh(&mut rig)));
+    // Panning only moves it, by whole pixels.
+    rig.ed().plan.center.x += 0.5;
+    rig.step(1);
+    let moved = mesh(&mut rig);
+    assert_eq!(moved.vertices.len(), first.vertices.len());
+    let by = moved.vertices[0].pos - first.vertices[0].pos;
+    assert!(by.x < 0.0 && by.x.fract() == 0.0 && by.y == 0.0, "{by:?}");
+    // A piece that goes away leaves the picture.
+    let name = rig.ed().level.pieces[0].name().to_string();
+    rig.ed().run(
+        "Delete",
+        vec![blockout_core::command::Command::Delete { names: vec![name] }],
+    );
+    rig.step(1);
+    assert_ne!(mesh(&mut rig).vertices.len(), moved.vertices.len());
+}
+
+#[test]
 fn a_hidden_blocker_is_not_clicked_in_the_views() {
     let mut level = Level::new("t", Preset::Fps);
     level.pieces.push(Piece::Block(Block {
