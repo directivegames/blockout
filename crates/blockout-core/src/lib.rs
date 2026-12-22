@@ -3,6 +3,7 @@
 //!
 //! - [`level`]: the level file and its pieces.
 //! - [`command`]: the one list of edits, and undo.
+//! - [`group`]: ready-made groups of pieces, such as a stairway.
 //! - [`geom`]: shapes built from pieces.
 //! - [`hull`]: free-form solids and curves.
 //! - [`material`]: how surfaces look.
@@ -10,14 +11,17 @@
 //! - [`describe`]: a text summary.
 //! - [`plan`]: the top-down plan image, drawn on the CPU.
 //! - [`quake`]: levels of Quake III Arena, turned into ours.
+//! - [`format`]: the level format in words, for agents.
 //! - [`gltf`]: export for game engines and Blender.
 
 pub mod check;
 pub mod command;
 pub mod describe;
 pub mod floor;
+pub mod format;
 pub mod geom;
 pub mod gltf;
+pub mod group;
 pub mod hull;
 pub mod level;
 pub mod light;

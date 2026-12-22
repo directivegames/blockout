@@ -21,6 +21,10 @@ pub struct Floor {
 
 /// A piece this far under a floor still counts as on it.
 const UNDER: f32 = 0.3;
+/// A block thicker than this is no slab.
+const THICKEST: f32 = 1.0;
+/// Heights this close to each other are the same.
+const LEVEL_WITH: f32 = 0.05;
 /// Floors are at least this far apart.
 pub const LEAST_APART: f32 = 0.5;
 /// Rooms this much higher than the floor below start a floor of their own,
@@ -56,8 +60,18 @@ impl Floors {
     }
 
     /// The floor `piece` is on. An opening is on its room's floor, and a cut
-    /// on the one it goes through.
+    /// on the one it goes through. A slab whose top is level with a floor,
+    /// such as a bridge, is a part of that floor.
     pub fn of_piece(&self, level: &Level, piece: &Piece) -> usize {
+        if let Piece::Block(b) = piece
+            && b.h <= THICKEST
+            && let Some(f) = self
+                .0
+                .iter()
+                .rposition(|f| (f.y - b.y - b.h).abs() <= LEVEL_WITH)
+        {
+            return f;
+        }
         let y = match piece {
             Piece::Opening(o) => level.room(&o.room).map(|r| r.y),
             Piece::Cut(c) => Some(c.y + c.h / 2.0),
@@ -68,14 +82,16 @@ impl Floors {
 
     /// The floor whose plan shows `solid`. A ceiling is not in the plan of
     /// its own room, which it would hide, but is a surface of the floor
-    /// above, if there is one.
+    /// above, if there is one at that height. The one of a tall room, higher
+    /// up, would hide what is in the room there.
     pub fn of_solid(&self, level: &Level, solid: &Solid) -> Option<usize> {
         let own = self.of_piece(level, &level.pieces[solid.piece]);
         if solid.part != Part::Ceiling {
             return Some(own);
         }
-        let above = self.at(solid.shape.bounds().max.y);
-        (above != own).then_some(above)
+        let top = solid.shape.bounds().max.y;
+        let above = self.at(top);
+        (above != own && top - self.0[above].y < LEAST_APART).then_some(above)
     }
 
     /// Stairs and ramps on the floor below `floor` that lead up to it.
@@ -335,5 +351,43 @@ mod tests {
         let built = crate::build(&l);
         let at = |floor| floors.ground(&built, floor, 1.0, 1.0, f32::INFINITY);
         assert_eq!((at(0), at(1)), (0.0, 3.7));
+    }
+
+    #[test]
+    fn a_bridge_level_with_a_floor_is_a_part_of_it() {
+        let l = level(&[("down", 0.0), ("up", 6.0)]);
+        let floors = Floors::of(&l);
+        let block = |y, h| {
+            Piece::Block(Block {
+                y,
+                h,
+                ..Block::default()
+            })
+        };
+        assert_eq!(floors.of_piece(&l, &block(5.6, 0.4)), 1);
+        assert_eq!(floors.of_piece(&l, &block(3.0, 3.0)), 0, "a tower is not");
+        assert_eq!(floors.of_piece(&l, &block(5.0, 0.4)), 0);
+        assert_eq!(floors.of_piece(&l, &block(6.0, 0.4)), 1);
+    }
+
+    #[test]
+    fn the_ceiling_of_a_tall_room_does_not_hide_the_plan_of_the_floor_above() {
+        let mut l = level(&[("tall", 0.0), ("low", 0.0), ("up", 4.0)]);
+        for p in &mut l.pieces {
+            if let Piece::Room(r) = p {
+                r.ceiling = true;
+                r.h = if r.name == "tall" { 8.0 } else { 3.6 };
+                r.x = if r.name == "tall" { 20.0 } else { 0.0 };
+            }
+        }
+        let floors = Floors::of(&l);
+        let built = crate::geom::build(&l);
+        let shown = |name: &str| {
+            let of = |s: &&Solid| s.part == Part::Ceiling && l.pieces[s.piece].name() == name;
+            let s = built.solids.iter().find(of).expect("it has a ceiling");
+            floors.of_solid(&l, s)
+        };
+        assert_eq!(shown("tall"), None);
+        assert_eq!(shown("low"), Some(1));
     }
 }

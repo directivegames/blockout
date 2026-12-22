@@ -15,7 +15,7 @@ use blockout_core::level::{JumpPad, Lift, Piece, Teleporter};
 use blockout_core::{Level, Player, Role, build};
 use glam::Vec3;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
-use rapier3d::parry::query::DefaultQueryDispatcher;
+use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
 use rapier3d::prelude::*;
 
 /// The physics step, in seconds.
@@ -328,6 +328,54 @@ impl Sim {
             .map(|(_, toi)| (toi, origin + dir * toi))
     }
 
+    /// Whether there is ground within `max` under a point that does not hurt.
+    fn safe_ground(&self, over: Vec3, max: f32) -> bool {
+        let ray = Ray::new(to_r(over), to_r(Vec3::NEG_Y));
+        self.queries()
+            .cast_ray(&ray, max, true)
+            .and_then(|(hit, _)| self.colliders.get(hit))
+            .is_some_and(|co| co.user_data != DANGER)
+    }
+
+    /// Something right under the player holds them up. The controller also
+    /// says so of an edge a few centimetres to the side, and a player
+    /// falling past a railing would hang there in the air.
+    fn held_up(&self, feet: Vec3, height: f32) -> bool {
+        let (shape, pose) = self.capsule(feet, height, 0.0);
+        let look = ShapeCastOptions {
+            max_time_of_impact: 0.12,
+            ..ShapeCastOptions::default()
+        };
+        self.queries()
+            .cast_shape(&pose, to_r(Vec3::NEG_Y), shape.as_ref(), look)
+            .is_some()
+    }
+
+    /// Where the body fits through on the way down from the height of the
+    /// feet to `to`: right over it, or a little to a side when something is
+    /// in the way there, such as a railing.
+    fn drop_spot(&self, to: Vec3) -> Option<Vec3> {
+        let from = self.state.feet.y + 0.05;
+        let look = ShapeCastOptions {
+            max_time_of_impact: (from - to.y - self.player.step).max(0.0),
+            ..ShapeCastOptions::default()
+        };
+        let sides = (0..8).map(|i| forward_dir(i as f32 * std::f32::consts::FRAC_PI_4));
+        let sides: Vec<Vec3> = sides.collect();
+        std::iter::once(Vec3::ZERO)
+            .chain([0.25, 0.5].into_iter().flat_map(|far| {
+                let sides = sides.iter();
+                sides.map(move |side| *side * far)
+            }))
+            .map(|off| (to + off).with_y(from))
+            .find(|at| {
+                let (shape, pose) = self.capsule(*at, self.player.height, 0.02);
+                self.queries()
+                    .cast_shape(&pose, to_r(Vec3::NEG_Y), shape.as_ref(), look)
+                    .is_none()
+            })
+    }
+
     /// Standing there, the player would touch danger.
     pub fn danger_at(&self, feet: Vec3) -> bool {
         let height = self.height(self.state.crouched);
@@ -424,6 +472,11 @@ impl Sim {
     fn rode(&mut self, piece: usize) {
         let n = self.last_ride.map_or(0, |(_, n)| n);
         self.last_ride = Some((piece, n + 1));
+    }
+
+    /// How fast the player gains speed in the air, in m/s².
+    fn air_accel(&self) -> f32 {
+        self.player.run.max(self.player.walk) / 0.1 * 0.3
     }
 
     /// The lift the player stands on.
@@ -596,10 +649,11 @@ impl Sim {
         let target = wish * speed;
         // Full speed in about a tenth of a second on the ground; much less
         // control in the air.
-        let mut accel = p.run.max(p.walk) / 0.1;
-        if !s.grounded {
-            accel *= 0.3;
-        }
+        let accel = if s.grounded {
+            p.run.max(p.walk) / 0.1
+        } else {
+            self.air_accel()
+        };
         let horiz = self.momentum;
         let diff = target - horiz;
         let change = accel * dt;
@@ -652,7 +706,7 @@ impl Sim {
         };
         let applied = from_r(moved.translation);
         s.feet += applied;
-        s.grounded = moved.grounded && vy <= 0.0;
+        s.grounded = moved.grounded && vy <= 0.0 && self.held_up(s.feet, height);
         if vy > 0.0 && applied.y < desired.y * 0.5 {
             // Hit a ceiling.
             vy = 0.0;
@@ -1251,5 +1305,67 @@ mod tests {
             assert!((last - now - want).abs() < want * 0.05, "{}", last - now);
             last = now;
         }
+    }
+
+    #[test]
+    fn a_player_falling_past_a_railing_does_not_hang_on_it() {
+        let mut l = floor_level();
+        l.pieces.push(Piece::Block(Block {
+            name: "rail".into(),
+            w: 4.0,
+            h: 3.0,
+            d: 0.15,
+            ..Block::default()
+        }));
+        // 5 cm between the body and the rail, whose face is at 0.075.
+        for gap in [0.03, 0.05, 0.07] {
+            let mut sim = Sim::new(&l);
+            sim.spawn(Vec3::new(0.0, 4.0, 0.075 + l.player.radius + gap));
+            run(&mut sim, 1.5, MoveInput::default());
+            let feet = sim.state().feet;
+            assert!(feet.y < 0.1, "gap {gap}: hangs at {feet}");
+        }
+    }
+
+    #[test]
+    fn a_jump_is_as_high_as_the_player_sizes_say() {
+        let l = floor_level();
+        let mut sim = Sim::new(&l);
+        sim.spawn(Vec3::ZERO);
+        run(&mut sim, 0.5, MoveInput::default());
+        let floor = sim.state().feet.y;
+        let mut top = floor;
+        for i in 0..60 {
+            let input = MoveInput {
+                jump: i == 0,
+                ..MoveInput::default()
+            };
+            top = top.max(sim.step(1.0 / 60.0, &input).feet.y);
+        }
+        assert!(
+            (0.0..0.05).contains(&(top - floor - l.player.jump)),
+            "{}",
+            top - floor
+        );
+    }
+
+    #[test]
+    fn the_way_down_a_shaft_keeps_clear_of_its_railing() {
+        let mut l = floor_level();
+        l.pieces.push(Piece::Block(Block {
+            name: "rail".into(),
+            z: 0.3,
+            w: 4.0,
+            h: 5.0,
+            d: 0.15,
+            ..Block::default()
+        }));
+        let mut sim = Sim::new(&l);
+        sim.spawn(Vec3::new(-1.0, 4.0, 0.0));
+        let at = sim.drop_spot(Vec3::ZERO).expect("there is room beside it");
+        assert!(at.z < -0.1, "{at}");
+        // In the open it is straight down.
+        let open = sim.drop_spot(Vec3::new(0.0, 0.0, -3.0)).unwrap();
+        assert_eq!((open.x, open.z), (0.0, -3.0));
     }
 }

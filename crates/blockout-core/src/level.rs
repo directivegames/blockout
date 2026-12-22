@@ -374,7 +374,9 @@ pub struct Room {
     pub w: f32,
     /// Size north-south, wall centre to wall centre.
     pub d: f32,
-    /// Wall height above the floor.
+    /// Wall height above the floor. Floors and ceilings are 0.2 m thick, below
+    /// `y` and above `y + h`: with a ceiling, under a room that is 6 m
+    /// higher, this is 5.6.
     pub h: f32,
     /// Wall thickness.
     pub wall: f32,
@@ -450,8 +452,11 @@ pub struct Ramp {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+    /// Size east-west, whichever way it rises: its length when `up` is east
+    /// or west, its width when it is north or south.
     pub w: f32,
     pub h: f32,
+    /// Size north-south, whichever way it rises.
     pub d: f32,
     /// The direction it rises toward.
     pub up: Dir,
@@ -487,8 +492,11 @@ pub struct Stairs {
     pub x: f32,
     pub y: f32,
     pub z: f32,
+    /// Size east-west, whichever way it climbs: its length when `up` is east
+    /// or west, its width when it is north or south.
     pub w: f32,
     pub h: f32,
+    /// Size north-south, whichever way it climbs.
     pub d: f32,
     /// The direction it climbs toward.
     pub up: Dir,

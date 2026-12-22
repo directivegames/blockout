@@ -439,10 +439,27 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
                     let extra = match p {
                         Piece::Ramp(r) => format!(" ({} m up {})", r.h, arrow(r.up)),
                         Piece::Stairs(r) => format!(" ({} m up {})", r.h, arrow(r.up)),
-                        _ => String::new(),
+                        // Its way ends on another floor: say on which.
+                        p => match ride(level, p).map(|r| floors.at(r.to.y)) {
+                            Some(to) if to != floors.of_piece(level, p) => {
+                                format!(" (to {})", floors.list()[to].name)
+                            }
+                            _ => String::new(),
+                        },
                     };
                     d.label(cx, cy, &format!("{}{extra}", p.name()), 11.0, false);
                 }
+            }
+        }
+        // Where the player comes from other floors.
+        for p in level.pieces.iter().filter(|p| !piece_shown(p)) {
+            if let Some(r) = ride(level, p).filter(|r| height_shown(r.to.y)) {
+                let [cr, cg, cb] = r.color.map(|c| c * 0.7);
+                let (x, y) = frame.px(r.to.x, r.to.z);
+                d.circle(x, y, 4.0, [cr, cg, cb, 1.0]);
+                let from = &floors.list()[floors.of_piece(level, p)].name;
+                let text = format!("from {} ({from})", p.name());
+                d.label(x, y + 12.0, &text, 11.0, false);
             }
         }
     }

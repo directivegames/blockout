@@ -9,12 +9,14 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
 - `crates/blockout-core`: no UI and no GPU.
   - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
   - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
+  - `group.rs`: ready-made groups of pieces (stairway, railing, torch, portals), added by the `build` command.
   - `floor.rs`: the floors (storeys) of a level, and which one a piece is on.
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out. `hull.rs`: free-form solids and curved sheets.
   - `quake.rs`: levels of Quake III Arena turned into ours. `quake/bsp.rs`, `quake/map.rs` and `quake/zip.rs` read the files, and `quake/look.rs` the game's materials.
   - `material.rs`: the materials of a level, which side of a piece has which (`Skin`), and their pictures (`Pictures`), kept in `textures` beside the level file.
   - `light.rs`: the light of lamps and glowing materials, worked out once for a level: soft shadows, and what lit surfaces throw back.
-  - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
+  - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal). `check/advice.rs`: what the reach map tells beyond that: traps, blocked stairs, why a place is cut off, dark rooms.
+  - `format.rs`: the level format in words, made from the types, for agents.
   - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
 - `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one. `shader.wgsl` is the plain look, `pbr.wgsl` the realistic light of play mode. `textures.rs` loads the pictures of materials. `mannequin.rs`: the player's body and its movement, made in code.
 - `crates/blockout-sim`: player movement with Rapier (`Sim`), and the headless player that runs a route (`play_route`).

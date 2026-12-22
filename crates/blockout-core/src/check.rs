@@ -8,9 +8,12 @@
 //! spreads out by walking, stepping up, dropping down and jumping, with the
 //! player's own sizes.
 
+mod advice;
+
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
+use anyhow::{Context as _, Result};
 use glam::{Vec2, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -60,6 +63,20 @@ pub struct Route {
     /// How many jump pads, teleporters and lifts it takes.
     #[serde(default)]
     pub rides: u32,
+    /// The rooms it goes through, in order.
+    #[serde(default)]
+    pub through: Vec<String>,
+}
+
+/// A place that the player does not get to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Unreached {
+    /// Somewhere in it.
+    pub at: [f32; 3],
+    /// Floor area to stand on, in square metres.
+    pub area: f32,
+    /// The piece the player would stand on there.
+    pub piece: String,
 }
 
 /// Sizes worth knowing.
@@ -81,6 +98,12 @@ pub struct Report {
     pub problems: Vec<Problem>,
     /// From the start to the goal, if both exist and the goal can be reached.
     pub route: Option<Route>,
+    /// The fastest way to the goal that is not much the same as `route`.
+    #[serde(default)]
+    pub other_route: Option<Route>,
+    /// The largest places the player does not get to, largest first.
+    #[serde(default)]
+    pub unreached: Vec<Unreached>,
     pub stats: Stats,
     /// Places to stand, for drawing: (x, y, z) and whether the player can
     /// reach it. Not written to JSON.
@@ -122,6 +145,8 @@ pub fn check(level: &Level) -> Report {
         ..Report::default()
     };
     piece_checks(level, &built, &mut report.problems);
+    advice::storeys(level, &mut report.problems);
+    advice::dark_rooms(level, &built, &mut report.problems);
     reach(level, &built, &mut report);
     report.problems.sort_by_key(|p| p.severity);
     fold(&mut report.problems);
@@ -393,6 +418,8 @@ fn piece_checks(level: &Level, built: &Built, out: &mut Vec<Problem>) {
         // boxes do not show. Water is there to be in the way of things, and
         // decoration is not in the way.
         .filter(|s| !matches!(s.shape, Shape::Hull(_)) && s.role.collides())
+        // Stones stand in lava, and that is fine.
+        .filter(|s| s.role != Role::Danger)
         .map(|s| (s.piece, s.shape.bounds()))
         .collect();
     let mut reported = std::collections::HashSet::new();
@@ -458,6 +485,38 @@ fn piece_checks(level: &Level, built: &Built, out: &mut Vec<Problem>) {
                 format!("The way out of teleporter {} is inside {inside}.", t.name),
                 Some(chest),
                 &[&t.name, inside],
+            ));
+            continue;
+        }
+        // The body, standing there or fallen down to what is under it.
+        let half = Vec3::new(level.player.radius, 0.0, level.player.radius);
+        let feet = Vec3::new(t.to_x, t.to_y, t.to_z);
+        let body = Aabb::new(feet - half, feet + half + Vec3::Y * level.player.height);
+        let ground = built
+            .solids
+            .iter()
+            .filter(|s| s.role.collides())
+            .filter_map(|s| Some((s, s.shape.top_at(t.to_x, t.to_z)?)))
+            .filter(|(_, top)| *top <= t.to_y + level.player.step)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(s, _)| s);
+        let burns = |s: &&crate::geom::Solid| s.role == Role::Danger;
+        let touches = built
+            .solids
+            .iter()
+            .filter(burns)
+            .find(|s| !s.shape.bounds().intersection(&body).is_empty());
+        if let Some(s) = touches.or(ground.filter(burns)) {
+            let danger = level.pieces[s.piece].name();
+            out.push(problem(
+                Severity::Error,
+                "marker",
+                format!(
+                    "Teleporter {} comes out in {danger}, which is a danger: the run ends there.",
+                    t.name
+                ),
+                Some(feet),
+                &[&t.name, danger],
             ));
         }
     }
@@ -556,6 +615,15 @@ impl Field {
             }
             let sb = s.shape.bounds();
             let standable = s.role.standable();
+            // One thin enough to lie between the middles of two columns is in
+            // the column its own middle is in, or the way through it would
+            // seem open.
+            let thin = |c: f32, axis: usize| {
+                let mid = (sb.min[axis] + sb.max[axis]) / 2.0;
+                let slips = sb.max[axis] - sb.min[axis] <= cell - 2.0 * half + 1e-3;
+                let here = mid >= c - cell / 2.0 && mid < c + cell / 2.0;
+                if slips && here { mid } else { c }
+            };
             let ix0 = (((sb.min.x - origin.x) / cell).floor() as isize).max(0) as usize;
             let iz0 = (((sb.min.z - origin.y) / cell).floor() as isize).max(0) as usize;
             let ix1 = (((sb.max.x - origin.x) / cell).ceil() as usize).min(nx - 1);
@@ -563,7 +631,8 @@ impl Field {
             for iz in iz0..=iz1 {
                 for ix in ix0..=ix1 {
                     let c = origin + Vec2::new(ix as f32 + 0.5, iz as f32 + 0.5) * cell;
-                    if let Some(cover) = s.shape.cover(c.x, c.y, half) {
+                    let at = Vec2::new(thin(c.x, 0), thin(c.y, 2));
+                    if let Some(cover) = s.shape.cover(at.x, at.y, half) {
                         if s.role == Role::Danger {
                             dangers[iz * nx + ix].push((cover.bottom, cover.top));
                         }
@@ -1500,27 +1569,24 @@ fn take(level: &Level, f: &Field, g: &Graph, cost: &[f32], m: &Marker) -> Option
     best.map(|(_, n, air)| (n, air))
 }
 
-/// The way from the player start to each of the markers named, for a trial
-/// run. `None` for those it cannot reach.
-pub fn routes_to(level: &Level, markers: &[&str]) -> Vec<Option<Route>> {
+/// The way from `whence` to each of the markers named, for a trial run.
+/// `None` for those it cannot reach.
+pub fn routes_to(level: &Level, whence: Vec3, markers: &[&str]) -> Result<Vec<Option<Route>>> {
     let built = build(level);
     let p = level.player;
-    let none = || markers.iter().map(|_| None).collect();
-    let (Some(f), Some(start)) = (Field::new(level, &built), level.start()) else {
-        return none();
-    };
+    let f = Field::new(level, &built).context("the level has nothing to stand on")?;
     let g = graph(level, &f);
     let under = |m: &Marker| node_under(&f, &g.nodes, &g.by_col, m.x, m.y, m.z, p.step);
-    let Some(s) = under(start) else {
-        return none();
-    };
-    let (cost, from) = spread(&g, Some(s));
+    let Vec3 { x, y, z } = whence;
+    let s = node_under(&f, &g.nodes, &g.by_col, x, y, z, p.step)
+        .with_context(|| format!("the player fits on no floor at ({x:.1}, {y:.1}, {z:.1})"))?;
+    let (cost, from) = spread(&g, Some(s), |_| 0.0);
     let pos = |n: u32| {
         let node = g.nodes[n as usize];
         let c = f.center(node.ix, node.iz);
         Vec3::new(c.x, node.y, c.y)
     };
-    markers
+    Ok(markers
         .iter()
         .map(|name| {
             let m = level.markers().find(|m| m.name == *name)?;
@@ -1537,14 +1603,15 @@ pub fn routes_to(level: &Level, markers: &[&str]) -> Vec<Option<Route>> {
             }
             Some(way)
         })
-        .collect()
+        .collect())
 }
 
 /// How the player got to a place: from where, how, and what that cost.
 type Came = Option<(u32, Via, f32)>;
 
-/// The shortest ways from `start` to everywhere.
-fn spread(g: &Graph, start: Option<u32>) -> (Vec<f32>, Vec<Came>) {
+/// The shortest ways from `start` to everywhere. `extra` is what a place
+/// costs on top.
+fn spread(g: &Graph, start: Option<u32>, extra: impl Fn(u32) -> f32) -> (Vec<f32>, Vec<Came>) {
     let mut cost = vec![f32::INFINITY; g.nodes.len()];
     let mut from: Vec<Came> = vec![None; g.nodes.len()];
     let mut heap = BinaryHeap::new();
@@ -1557,7 +1624,7 @@ fn spread(g: &Graph, start: Option<u32>) -> (Vec<f32>, Vec<Came>) {
             continue;
         }
         for l in &g.links[n as usize] {
-            let nc = c + l.cost + g.penalty[l.to as usize];
+            let nc = c + l.cost + g.penalty[l.to as usize] + extra(l.to);
             if nc < cost[l.to as usize] {
                 cost[l.to as usize] = nc;
                 from[l.to as usize] = Some((n, l.via, l.cost));
@@ -1626,7 +1693,7 @@ fn reach(level: &Level, built: &Built, report: &mut Report) {
     }
 
     // Shortest ways from the start.
-    let (cost, from) = spread(&g, start);
+    let (cost, from) = spread(&g, start, |_| 0.0);
     let reached = |n: u32| cost[n as usize].is_finite();
     report.cells = (0..g.nodes.len() as u32)
         .map(|n| (pos(n).to_array(), reached(n)))
@@ -1636,9 +1703,25 @@ fn reach(level: &Level, built: &Built, report: &mut Report) {
         report.stats.reachable = count as f32 / g.nodes.len() as f32;
     }
 
+    let stairs = advice::blocked_stairs(level, built, &mut report.problems);
+
     // Markers the player must reach.
     if let Some(s) = start {
+        let map = advice::Map {
+            level,
+            built,
+            f: &f,
+            g: &g,
+            cost: &cost,
+            from: &from,
+            start: s,
+        };
+        let mut lost = Vec::new();
+        let mut goal = None;
         for m in level.markers() {
+            if m.marker == MarkerType::Enemy {
+                map.enemy(m, &mut report.problems);
+            }
             if !m.marker.must_reach() {
                 continue;
             }
@@ -1648,52 +1731,23 @@ fn reach(level: &Level, built: &Built, report: &mut Report) {
                 Some(t) if reached(t) => {
                     if m.marker == MarkerType::Goal && report.route.is_none() {
                         report.route = Some(route(&from, &pos, s, t, &p));
+                        goal = Some(t);
                     }
                 }
                 _ if m.marker == MarkerType::Pickup && take(level, &f, &g, &cost, m).is_some() => {}
-                Some(_) | None => {
-                    // Where the player gets closest.
-                    let closest =
-                        (0..g.nodes.len() as u32)
-                            .filter(|&n| reached(n))
-                            .min_by(|&a, &b| {
-                                let da = (pos(a) - at) * Vec3::new(1.0, 0.5, 1.0);
-                                let db = (pos(b) - at) * Vec3::new(1.0, 0.5, 1.0);
-                                da.length().total_cmp(&db.length())
-                            });
-                    let hint = closest.map(|c| {
-                        let d = pos(c) - at;
-                        let flat = Vec2::new(d.x, d.z).length();
-                        let up = -d.y;
-                        let mut s = format!(" The closest the player gets is {flat:.1} m away",);
-                        if up > p.step {
-                            s += &format!(" and {up:.1} m lower");
-                        } else if up < -p.step {
-                            s += &format!(" and {:.1} m higher", -up);
-                        }
-                        s += &format!(", on {}.", level.pieces[g.nodes[c as usize].piece].name());
-                        s
-                    });
-                    let why = if target.is_none() {
-                        " It is not on a floor the player fits on."
-                    } else {
-                        ""
-                    };
-                    report.problems.push(problem(
-                        Severity::Error,
-                        "reach",
-                        format!(
-                            "The player cannot reach {} {}.{why}{}",
-                            m.marker.name(),
-                            m.name,
-                            hint.unwrap_or_default()
-                        ),
-                        Some(closest.map_or(at, pos)),
-                        &[&m.name],
-                    ));
-                }
+                _ => lost.push((m.name.as_str(), m.marker.name(), at)),
             }
         }
+        map.cut_off(&lost, &stairs, &mut report.problems);
+        if let Some(goal) = goal {
+            map.falls(goal, &mut report.problems);
+            if let Some(r) = &mut report.route {
+                r.through = map.rooms_to(&from, goal);
+            }
+            report.other_route = map.other_way(goal);
+        }
+        map.traps(&mut report.problems);
+        report.unreached = map.unreached();
 
         // Edges where the player can fall out of the level.
         let mut falls: std::collections::BTreeMap<usize, (usize, Vec3)> = Default::default();
@@ -1797,6 +1851,7 @@ fn route(from: &[Came], pos: &dyn Fn(u32) -> Vec3, start: u32, goal: u32, p: &Pl
         seconds,
         jumps,
         rides,
+        through: Vec::new(),
     }
 }
 
@@ -1874,6 +1929,11 @@ mod tests {
         l.pieces
             .push(marker("start", MarkerType::Start, 0.0, 0.0, 0.0));
         l
+    }
+
+    fn at_start(l: &Level) -> Vec3 {
+        let m = l.start().unwrap();
+        Vec3::new(m.x, m.y, m.z)
     }
 
     fn marker(name: &str, t: MarkerType, x: f32, y: f32, z: f32) -> Piece {
@@ -2139,7 +2199,10 @@ mod tests {
         l.pieces
             .push(marker("gem", MarkerType::Pickup, 2.0, high, 2.0));
         assert_eq!(reach_errors(&l), Vec::<String>::new());
-        let route = routes_to(&l, &["gem"]).remove(0).unwrap();
+        let route = routes_to(&l, at_start(&l), &["gem"])
+            .unwrap()
+            .remove(0)
+            .unwrap();
         assert!((route.points.last().unwrap()[1] - high).abs() < 0.01);
         l.pieces.pop();
         let high = p.jump + p.height + 1.0;
@@ -2203,5 +2266,75 @@ mod tests {
         l.pieces
             .push(marker("goal", MarkerType::Goal, 5.5, 6.25, 0.0));
         assert_eq!(reach_errors(&l), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_cut_that_starts_level_with_a_ceiling_goes_right_through() {
+        let room = |name: &str, y: f32, h: f32| {
+            Piece::Room(Room {
+                name: name.into(),
+                y,
+                w: 12.0,
+                d: 12.0,
+                h,
+                ceiling: true,
+                ..Room::default()
+            })
+        };
+        let mut l = Level::new("t", Preset::Fps);
+        // -6 + 5.6 is not quite -0.4.
+        l.pieces.push(room("low", -6.0, 5.6));
+        l.pieces.push(room("up", 0.0, 4.0));
+        l.pieces.push(Piece::Stairs(Stairs {
+            name: "s".into(),
+            x: 4.0,
+            y: -6.0,
+            w: 2.5,
+            d: 8.0,
+            h: 6.0,
+            up: Dir::North,
+            ..Stairs::default()
+        }));
+        l.pieces.push(Piece::Cut(Cut {
+            name: "hole".into(),
+            x: 4.0,
+            y: -0.4,
+            w: 2.5,
+            d: 8.0,
+            h: 0.6,
+            ..Cut::default()
+        }));
+        l.pieces
+            .push(marker("start", MarkerType::Start, -4.0, -6.0, 4.0));
+        l.pieces
+            .push(marker("goal", MarkerType::Goal, -4.0, 0.0, -4.0));
+        assert!(reach_errors(&l).is_empty(), "{:?}", reach_errors(&l));
+    }
+
+    #[test]
+    fn a_thin_wall_is_in_the_way_wherever_it_stands() {
+        for z in 0..8 {
+            let z = z as f32 / 16.0;
+            let mut l = Level::new("t", Preset::Fps);
+            l.pieces.push(Piece::Room(Room {
+                name: "a".into(),
+                w: 8.0,
+                d: 12.0,
+                ..Room::default()
+            }));
+            l.pieces.push(Piece::Block(Block {
+                name: "wall".into(),
+                z,
+                w: 7.8,
+                h: 3.0,
+                d: 0.05,
+                ..Block::default()
+            }));
+            l.pieces
+                .push(marker("start", MarkerType::Start, 0.0, 0.0, 4.0));
+            l.pieces
+                .push(marker("goal", MarkerType::Goal, 0.0, 0.0, -4.0));
+            assert_eq!(reach_errors(&l).len(), 1, "wall at {z}");
+        }
     }
 }

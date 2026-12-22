@@ -66,11 +66,18 @@ fn vs_main(v: VertexIn) -> VertexOut {
 }
 
 // Lines and overlays: pulled a little toward the camera so they sit on top
-// of the faces they lie on.
+// of the faces they lie on. In perspective that is a part of the way there:
+// 3 cm at 10 metres, so what is behind a wall does not show through it.
 @vertex
 fn vs_line(v: VertexIn) -> VertexOut {
     var out = transform(v);
-    out.clip.z = max(out.clip.z - 0.0004 * out.clip.w, 0.0);
+    let flat_view = g.view_proj[0].w == 0.0 && g.view_proj[1].w == 0.0 && g.view_proj[2].w == 0.0;
+    if flat_view {
+        out.clip.z = max(out.clip.z - 0.00001 * out.clip.w, 0.0);
+    } else {
+        let at = g.view_proj * vec4<f32>(mix(v.pos, g.eye.xyz, 0.003), 1.0);
+        out.clip.z = clamp(at.z / at.w, 0.0, 1.0) * out.clip.w;
+    }
     return out;
 }
 

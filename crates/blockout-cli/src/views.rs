@@ -1,10 +1,11 @@
 //! 3D views drawn with the GPU (or a software stand-in when there is no
-//! graphics card): top, iso, a player's eye at a marker, a camera marker.
+//! graphics card): top, iso, a player's eye at a marker, a camera marker, or
+//! a camera anywhere.
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use blockout_core::Report;
-use blockout_core::level::{Level, MarkerType};
-use blockout_render::{Camera, View, render_image};
+use blockout_core::level::Level;
+use blockout_render::{Camera, Picture, View, render_image};
 use glam::Vec3;
 
 use crate::ops::RenderArgs;
@@ -16,16 +17,15 @@ pub fn render(level: &Level, report: Option<&Report>, args: &RenderArgs) -> Resu
     } else {
         (args.width, args.height)
     };
-    let rgba = render_image(
-        level,
+    let how = Picture {
+        width: w,
+        height: h,
         report,
-        &view,
-        !args.blockers,
-        args.pictures.as_ref(),
-        w,
-        h,
-    )
-    .map_err(|e| anyhow!(e))?;
+        hide_blockers: !args.blockers,
+        pictures: args.pictures.as_ref(),
+        light: args.light,
+    };
+    let rgba = render_image(level, &view, &how).map_err(|e| anyhow!(e))?;
     encode_png(w, h, &rgba)
 }
 
@@ -56,10 +56,8 @@ pub fn parse_view(level: &Level, view: &str) -> Result<View> {
             }
         }
         Some(("camera", name)) => {
+            // Any marker works: the camera sits at its feet.
             let m = marker(name)?;
-            if m.marker != MarkerType::Camera {
-                // Any marker works: the camera sits at its feet.
-            }
             View::Camera(Camera {
                 eye: Vec3::new(m.x, m.y, m.z),
                 yaw: m.facing.to_radians(),
@@ -68,9 +66,55 @@ pub fn parse_view(level: &Level, view: &str) -> Result<View> {
                 ortho: None,
             })
         }
+        Some(("at", place)) => View::Camera(camera_at(place)?),
         _ => {
-            bail!("unknown view {view:?}: use plan, top, iso, eye, eye:<marker> or camera:<marker>")
+            bail!(
+                "unknown view {view:?}: use plan, top, iso, eye, eye:<marker>, camera:<marker> or \
+                 at:x,y,z>x,y,z (from a point toward another)"
+            )
         }
+    })
+}
+
+/// A camera from `x,y,z>x,y,z` (from a point toward another) or
+/// `x,y,z,facing,pitch`.
+fn camera_at(place: &str) -> Result<Camera> {
+    let wrong = || {
+        anyhow!(
+            "view at:{place} wants x,y,z>x,y,z (from a point toward another) or \
+             x,y,z,facing,pitch (degrees clockwise from north, and up)"
+        )
+    };
+    let numbers = |s: &str| -> Result<Vec<f32>> {
+        s.split(',')
+            .map(|v| v.trim().parse::<f32>().map_err(|_| wrong()))
+            .collect()
+    };
+    let (eye, yaw, pitch) = match place.split_once('>') {
+        Some((from, to)) => {
+            let (&[x, y, z], &[tx, ty, tz]) = (&numbers(from)?[..], &numbers(to)?[..]) else {
+                return Err(wrong());
+            };
+            let d = Vec3::new(tx - x, ty - y, tz - z);
+            let flat = d.x.hypot(d.z);
+            (Vec3::new(x, y, z), d.x.atan2(-d.z), d.y.atan2(flat))
+        }
+        None => match numbers(place)?[..] {
+            [x, y, z] => (Vec3::new(x, y, z), 0.0, 0.0),
+            [x, y, z, facing] => (Vec3::new(x, y, z), facing.to_radians(), 0.0),
+            [x, y, z, facing, pitch] => {
+                let turn = (facing.to_radians(), pitch.to_radians());
+                (Vec3::new(x, y, z), turn.0, turn.1)
+            }
+            _ => return Err(wrong()),
+        },
+    };
+    Ok(Camera {
+        eye,
+        yaw,
+        pitch,
+        fov_y: 70f32.to_radians(),
+        ortho: None,
     })
 }
 
@@ -83,4 +127,22 @@ pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>> {
             .context("PNG")?;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_camera_looks_from_a_point_toward_another() {
+        let c = camera_at("1, 2, 3 > 11, 2, 3").unwrap();
+        assert_eq!(c.eye, Vec3::new(1.0, 2.0, 3.0));
+        assert!(c.forward().distance(Vec3::X) < 1e-5, "{}", c.forward());
+        let down = camera_at("0,5,0>0,0,-5").unwrap();
+        assert!((down.pitch.to_degrees() + 45.0).abs() < 1e-3);
+        let turned = camera_at("0,0,0,180,10").unwrap();
+        assert!(turned.forward().z > 0.9);
+        assert!(camera_at("1,2").is_err());
+        assert!(camera_at("a,b,c>1,2,3").is_err());
+    }
 }

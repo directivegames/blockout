@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 use crate::check::Report;
 use crate::floor::Floors;
 use crate::geom::{piece_bounds, ride};
-use crate::level::{Dir, Level, Piece, Room};
+use crate::level::{Dir, Level, Opening, Piece, Room};
 
 /// At most this many of the pieces that are not rooms or markers are listed.
 const MOST_LISTED: usize = 80;
@@ -115,7 +115,7 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
                     } else {
                         "door"
                     };
-                    let to = neighbour(&rooms, r, o.side, o.offset)
+                    let to = neighbour(&rooms, r, o)
                         .map(|n| format!(" to {n}"))
                         .unwrap_or_else(|| " to outside".into());
                     let _ = writeln!(
@@ -369,9 +369,14 @@ fn p_step(level: &Level) -> f32 {
     level.player.step
 }
 
-/// The room on the other side of a room's wall at `offset`, if any.
-fn neighbour<'a>(rooms: &[&'a Room], r: &Room, side: Dir, offset: f32) -> Option<&'a str> {
-    let (x, z) = match side {
+/// The room on the other side of an opening of room `r`, if any. It can be on
+/// another storey: a window high up in a tall room.
+fn neighbour<'a>(rooms: &[&'a Room], r: &Room, o: &Opening) -> Option<&'a str> {
+    let offset = o.offset;
+    let bottom = r.y + o.sill;
+    // How much of the opening's height leads into a room.
+    let seen = |n: &Room| (bottom + o.height).min(n.y + n.h) - bottom.max(n.y);
+    let (x, z) = match o.side {
         Dir::North => (r.x + offset, r.z - r.d / 2.0 - 0.3),
         Dir::South => (r.x + offset, r.z + r.d / 2.0 + 0.3),
         Dir::West => (r.x - r.w / 2.0 - 0.3, r.z + offset),
@@ -379,11 +384,49 @@ fn neighbour<'a>(rooms: &[&'a Room], r: &Room, side: Dir, offset: f32) -> Option
     };
     rooms
         .iter()
-        .find(|o| {
-            o.name != r.name
-                && (x - o.x).abs() <= o.w / 2.0
-                && (z - o.z).abs() <= o.d / 2.0
-                && (o.y - r.y).abs() < r.h
+        .filter(|n| {
+            n.name != r.name
+                && (x - n.x).abs() <= n.w / 2.0
+                && (z - n.z).abs() <= n.d / 2.0
+                && seen(n) > 0.05
         })
+        .max_by(|a, b| seen(a).total_cmp(&seen(b)))
         .map(|o| o.name.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::level::Preset;
+
+    fn room(name: &str, x: f32, y: f32, h: f32) -> Piece {
+        Piece::Room(Room {
+            name: name.into(),
+            x,
+            y,
+            w: 8.0,
+            d: 8.0,
+            h,
+            ..Room::default()
+        })
+    }
+
+    #[test]
+    fn a_window_into_a_tall_room_of_another_storey_says_so() {
+        let mut l = Level::new("t", Preset::Fps);
+        l.pieces.push(room("hall", 0.0, 0.0, 4.0));
+        l.pieces.push(room("cellar", 8.0, -6.0, 5.0));
+        l.pieces.push(Piece::Opening(Opening {
+            name: "win".into(),
+            room: "hall".into(),
+            side: Dir::East,
+            sill: 1.0,
+            height: 1.5,
+            ..Opening::default()
+        }));
+        // The cellar ends under the window.
+        assert!(describe(&l, None).contains("window win on the east wall to outside"));
+        l.pieces[1] = room("shaft", 8.0, -6.0, 14.0);
+        assert!(describe(&l, None).contains("window win on the east wall to shaft"));
+    }
 }

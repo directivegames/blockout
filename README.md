@@ -28,7 +28,7 @@ To build it yourself, see [docs/development.md](docs/development.md).
 1. **Rooms first.** Draw rooms from above. A room comes with its floor and walls; rooms that touch share one wall. Cut doors and windows into walls.
 2. **Then the pieces inside.** Blocks, ramps, stairs, pillars, holes in floors, each with a role: floor, wall, cover, climbable, danger, water, blocker or decoration. For shapes these cannot make, there are free-form solids and arches. Lifts, jump pads and teleporters carry the player.
 3. **Mark the points that matter.** Where the player starts, the goal, checkpoints, enemy and pickup spots, camera spots.
-4. **Check.** Press Build (Ctrl+B) and Blockout works out where the player can stand, walk, step up, drop and jump to, using the player's real size, speed and jump. It flags places the player cannot reach, doors too narrow or too low, ceilings too low, slopes too steep, gaps too wide to jump, and pieces floating in the air. It draws the route from the start to the goal.
+4. **Check.** Press Build (Ctrl+B) and Blockout works out where the player can stand, walk, step up, drop and jump to, using the player's real size, speed and jump. It flags places the player cannot reach, doors too narrow or too low, ceilings too low, slopes too steep, gaps too wide to jump, stairs that run into a ceiling, places with no way out, and pieces floating in the air, and says what is in the way and what would help. It draws the route from the start to the goal.
 5. **Play.** Press P and walk the level as the player, with real movement physics. Your path is drawn on the map afterwards. Press N while playing to leave a note where you stand.
 6. **Hand it on.** Export the level to glTF (`.glb`), which Unreal, Unity, Godot and Blender all open.
 
@@ -99,7 +99,7 @@ The tree holds the level's floors, the highest first, with their pieces under th
 
 A level can have materials: pictures on its pieces, such as stone or metal. The Materials button on the toolbar (or F4) switches between them and the plain colours, and Blockout remembers it. Select a piece to pick another material for it. The pictures are in a `textures` folder beside the level file, so keep the two together. The view from above, lifts, and the `.glb` export stay in plain colours.
 
-A level can have lamps. The Lamp tool hangs one, and its settings are its colour, its brightness one metre away, and its beam: 0 shines all around, and more is a cone, such as 60° for a spotlight. A lamp shows its light when you play with the realistic light. Walls and furniture throw soft shadows of it, and lit walls and floors throw a little light back, so a shadow is not black. Things thinner than 0.4 m, such as bars, throw no shadow of a lamp. Blockout works the light out when you start to play, which takes up to a few seconds in a very large level. In a level without lamps there is daylight everywhere.
+A level can have lamps. The Lamp tool hangs one, and its settings are its colour, its brightness one metre away, and its beam: 0 shines all around, and more is a cone, such as 60° for a spotlight. A lamp shows its light when you play with the realistic light. Walls and furniture throw soft shadows of it, and lit walls and floors throw a little light back, so a shadow is not black. Things thinner than 0.4 m, such as bars, throw no shadow of a lamp. The checks name closed rooms that no light gets to. Blockout works the light out when you start to play, which takes up to a few seconds in a very large level. In a level without lamps there is daylight everywhere.
 
 "Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
 
@@ -134,16 +134,17 @@ When another program changes the open file (the command line, an AI agent, a tex
 | Command | What it does |
 | --- | --- |
 | `new <file> [--preset fps\|third_person\|platformer\|arena]` | start a level |
-| `edit <file> [commands.json \| --cmd '<json>'] [--dry-run]` | change it (see `schema` for the commands) and say what the checks think of the change |
+| `edit <file> [commands.json \| --cmd '<json>'] [--dry-run]` | change it (see `format` for the commands) and say what the checks think of the change |
 | `describe <file>` | the level in words: rooms, doors, what is where |
 | `check <file> [--json]` | the problems, numbered, and the route; fails (exit code 1) on errors |
-| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>] [--floor <name>] [--no-materials]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it |
+| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>\|at:<x,y,z>x,y,z>] [--floor <name>] [--light] [--no-materials]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it. `at:` looks from one point toward another, and `--light` shows it as play mode does |
 | `diff <old> <new> --out d.png` | what changed, drawn on the map |
-| `play <file> [--route r.json] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish |
+| `play <file> [--route r.json] [--from <marker \| x,y,z>] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish |
 | `play <file> --to <marker,marker\|all>` | one run from the start to each of these markers; fails if one is not reached |
 | `import <file \| folder> --out <file \| folder> [--map <name>] [--force]` | turn levels of Quake III Arena into level files: one, or all in a `.pk3` or a folder |
 | `export <file> --out level.glb` | glTF for game engines |
-| `schema` | the file format and the edit commands, as JSON Schema |
+| `format [<name,name>]` | the file format and the edit commands in words, or only of these: `room`, `stairway`, `set`... |
+| `schema` | the same as JSON Schema, for programs |
 | `mcp` | serve all of the above to AI agents (see below) |
 
 ## Using it with AI agents
@@ -154,7 +155,7 @@ When another program changes the open file (the command line, an AI agent, a tex
 claude mcp add blockout -- "$env:LOCALAPPDATA\Programs\blockout\blockout-cli.exe" mcp
 ```
 
-The agent can then create a level, edit it, check it, look at it from any angle (it gets the pictures), play it, and see what changed since it started. With the app open on the same file, you watch the agent work and can step in, or undo what it did.
+The agent can then create a level, edit it, check it, look at it from any angle (it gets the pictures), play it, and see what changed since it started. Common groups, such as stairs with their hole and rails, or a torch with its lamp, take one command. With the app open on the same file, you watch the agent work and can step in, or undo what it did.
 
 ## Licence
 

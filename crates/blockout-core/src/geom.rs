@@ -14,6 +14,9 @@ use crate::material::{by_name, only_light};
 /// Floor and ceiling slabs are this thick.
 pub const SLAB: f32 = 0.2;
 
+/// What a hole leaves of a box is gone when it is thinner than this.
+const THINNEST: f32 = 1e-3;
+
 /// An axis-aligned box.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aabb {
@@ -114,7 +117,9 @@ impl Aabb {
                 rest.max[axis] = cut.max[axis];
             }
         }
-        out.retain(|b| b.volume() > 1e-6);
+        // Heights such as -6 + 5.6 and -0.4 are not quite the same number, and
+        // the sheet left between them would be solid, but not to be seen.
+        out.retain(|b| b.size().min_element() > THINNEST);
         out
     }
 

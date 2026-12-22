@@ -2,12 +2,13 @@
 //! MCP server all change a level through [`apply`], so they cannot drift
 //! apart. Commands are JSON: `{"op": "add", "piece": {...}}`.
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow, bail};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::floor::{Floor, Floors, round};
+use crate::floor::{Floor, Floors, LEAST_APART, round};
+use crate::group::Group;
 use crate::level::{Level, Piece, Player, Preset};
 use crate::material::Material;
 
@@ -17,6 +18,13 @@ use crate::material::Material;
 pub enum Command {
     /// Add a piece. A missing name is made from its kind (`room_1`).
     Add { piece: Piece },
+    /// Add a ready-made group of pieces: a stairway with its hole and rails, a
+    /// railing, a torch with its lamp, or two portals.
+    Build { group: Group },
+    /// Delete every piece, floor and material. The title and the player's
+    /// sizes stay. With `add` commands after it, a whole level is replaced
+    /// in one step, or left as it was when one of them fails.
+    Clear,
     /// Change some fields of a piece, such as `{"w": 10, "role": "cover"}`.
     /// The kind and name stay (use `rename`).
     Set {
@@ -94,6 +102,8 @@ impl Command {
     pub fn label(&self) -> String {
         match self {
             Command::Add { piece } => format!("Add {}", piece.kind()),
+            Command::Build { group } => format!("Add {}", group.kind()),
+            Command::Clear => "Delete everything".into(),
             Command::Set { name, .. } => format!("Change {name}"),
             Command::Move { names, .. } => format!("Move {}", list(names)),
             Command::Delete { names } => format!("Delete {}", list(names)),
@@ -126,31 +136,97 @@ pub fn apply(level: &mut Level, command: &Command) -> Result<Applied> {
     Ok(applied)
 }
 
-/// Applies a list of commands as one change: all of them or none.
+/// Applies a list of commands as one change: all of them or none. On an
+/// error it says every command that failed, not only the first.
 pub fn apply_all(level: &mut Level, commands: &[Command]) -> Result<Applied> {
     let mut next = level.clone();
     let mut applied = Applied::default();
+    let mut wrong = Vec::new();
     for (i, c) in commands.iter().enumerate() {
-        let a = apply_inner(&mut next, c)
-            .with_context(|| format!("command {} ({})", i + 1, c.label()))?;
-        applied.merge(a);
+        match apply_inner(&mut next, c) {
+            Ok(a) => applied.merge(a),
+            Err(e) => wrong.push(format!("command {} ({}): {e:#}", i + 1, c.label())),
+        }
     }
-    next.validate()?;
+    all_right(wrong)?;
+    if let Err(e) = next.validate() {
+        return Err(match blame(level, commands, &format!("{e:#}")) {
+            Some(i) => e.context(format!("command {} ({})", i + 1, commands[i].label())),
+            None => e,
+        });
+    }
     *level = next;
     Ok(applied)
+}
+
+/// The command after which the level had the fault that it ended with.
+fn blame(level: &Level, commands: &[Command], fault: &str) -> Option<usize> {
+    let mut next = level.clone();
+    let mut from = None;
+    for (i, c) in commands.iter().enumerate() {
+        apply_inner(&mut next, c).ok()?;
+        let same = next.validate().is_err_and(|e| format!("{e:#}") == fault);
+        from = if same { from.or(Some(i)) } else { None };
+    }
+    from
+}
+
+/// The most errors that are listed for one list of commands.
+const MOST_ERRORS: usize = 12;
+
+/// An error with everything in `wrong`, if there is anything.
+fn all_right(mut wrong: Vec<String>) -> Result<()> {
+    let count = wrong.len();
+    if count == 0 {
+        return Ok(());
+    }
+    wrong.truncate(MOST_ERRORS);
+    let mut text = wrong.join("\n");
+    if count > MOST_ERRORS {
+        text += &format!("\nand {} more", count - MOST_ERRORS);
+    }
+    if count > 1 {
+        text = format!("{count} commands failed, so nothing was changed:\n{text}");
+    }
+    bail!(text)
+}
+
+/// Says what does take a material, when `kind` was given one and does not.
+fn about_materials(kind: &str, error: &str) -> &'static str {
+    let asked =
+        error.contains("unknown field `skins`") || error.contains("unknown field `material`");
+    match kind {
+        _ if !asked => "",
+        "block" | "ramp" | "brush" => ": materials go in skins, as [{\"material\": \"brick\"}]",
+        "curve" => ": a curve has one material, as \"material\": \"brick\"",
+        _ => {
+            ": only blocks, ramps and brushes (skins) and curves (material) take materials. \
+             Put thin blocks where they should show"
+        }
+    }
 }
 
 /// Reads commands from JSON: one command, or a list of them.
 pub fn parse(text: &str) -> Result<Vec<Command>> {
     let value: Value = serde_json::from_str(text).context("not JSON")?;
-    let commands = match value {
-        Value::Array(items) => items
-            .into_iter()
-            .enumerate()
-            .map(|(i, v)| serde_json::from_value(v).with_context(|| format!("command {}", i + 1)))
-            .collect::<Result<Vec<_>>>()?,
-        v => vec![serde_json::from_value(v)?],
+    let items = match value {
+        Value::Array(items) => items,
+        v => vec![v],
     };
+    let mut commands = Vec::with_capacity(items.len());
+    let mut wrong = Vec::new();
+    for (i, v) in items.into_iter().enumerate() {
+        let kind = v["piece"]["kind"].as_str().unwrap_or("").to_string();
+        match serde_json::from_value(v) {
+            Ok(c) => commands.push(c),
+            Err(e) => {
+                let e = e.to_string();
+                let more = about_materials(&kind, &e);
+                wrong.push(format!("command {}: {e}{more}", i + 1));
+            }
+        }
+    }
+    all_right(wrong)?;
     Ok(commands)
 }
 
@@ -195,6 +271,17 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
             out.created.push(piece.name().to_string());
             level.pieces.push(piece);
         }
+        Command::Build { group } => {
+            for piece in group.pieces(level)? {
+                out.merge(apply_inner(level, &Command::Add { piece })?);
+            }
+        }
+        Command::Clear => {
+            out.deleted = level.pieces.iter().map(|p| p.name().to_string()).collect();
+            level.pieces.clear();
+            level.floors.clear();
+            level.materials.clear();
+        }
         Command::Set { name, fields } => {
             let i = index(level, name)?;
             let mut value = serde_json::to_value(&level.pieces[i])?;
@@ -205,8 +292,12 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
                 }
                 obj.insert(k.clone(), v.clone());
             }
-            let piece: Piece =
-                serde_json::from_value(value).with_context(|| format!("setting {name}"))?;
+            let kind = level.pieces[i].kind();
+            let piece: Piece = serde_json::from_value(value).map_err(|e| {
+                let e = e.to_string();
+                let more = about_materials(kind, &e);
+                anyhow!("setting {name}: {e}{more}")
+            })?;
             if let Piece::Opening(o) = &piece
                 && level.room(&o.room).is_none()
             {
@@ -321,6 +412,16 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
             } else {
                 name.clone()
             };
+            let near = |f: &&Floor| (f.y - y).abs() < LEAST_APART;
+            if let Some(f) = floors.list().iter().find(near) {
+                bail!(
+                    "floor {:?} is there already, at {} m (a level always has one): to name it \
+                     {name:?}, use set_floor with name {:?} and to {name:?}",
+                    f.name,
+                    f.y,
+                    f.name
+                );
+            }
             level.floors = floors.list().to_vec();
             level.floors.push(Floor { name, y });
             level.floors.sort_by(|a, b| a.y.total_cmp(&b.y));
@@ -598,5 +699,54 @@ mod tests {
         assert_eq!(l, original);
         h.redo(&mut l);
         assert_eq!(l, moved);
+    }
+
+    #[test]
+    fn a_failed_list_says_every_command_that_is_wrong() {
+        let text = r#"[{"op":"add","piece":{"kind":"room","heigth":3}},
+            {"op":"add","piece":{"kind":"room"}},
+            {"op":"add","piece":{"kind":"room","skins":[]}}]"#;
+        let e = parse(text).unwrap_err().to_string();
+        assert!(e.contains("command 1") && e.contains("heigth"), "{e}");
+        assert!(e.contains("command 3") && e.contains("only blocks"), "{e}");
+        assert!(!e.contains("command 2:"), "{e}");
+        let mut level = Level::new("t", Preset::Fps);
+        let text = r#"[{"op":"delete","names":["a"]},{"op":"add","piece":{"kind":"room"}},
+            {"op":"delete","names":["b"]}]"#;
+        let e = apply_all(&mut level, &parse(text).unwrap()).unwrap_err();
+        let e = e.to_string();
+        assert!(e.contains("command 1") && e.contains("command 3"), "{e}");
+        assert!(level.pieces.is_empty());
+    }
+
+    #[test]
+    fn a_fault_found_at_the_end_names_the_command_that_made_it() {
+        let mut level = Level::new("t", Preset::Fps);
+        let text = r#"[{"op":"add","piece":{"kind":"room","name":"a"}},
+            {"op":"add","piece":{"kind":"room","name":"b","w":-1}},
+            {"op":"add","piece":{"kind":"room","name":"c"}}]"#;
+        let e = apply_all(&mut level, &parse(text).unwrap()).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("command 2") && e.contains("b: w"), "{e}");
+        let text = r#"[{"op":"add_floor","name":"Low","y":0.2}]"#;
+        let e = apply_all(&mut level, &parse(text).unwrap()).unwrap_err();
+        let e = format!("{e:#}");
+        assert!(e.contains("command 1") && e.contains("Ground"), "{e}");
+    }
+
+    #[test]
+    fn clear_and_add_replace_a_level_in_one_step_or_not_at_all() {
+        let mut level = Level::new("t", Preset::Fps);
+        let add = |n: &str| format!(r#"{{"op":"add","piece":{{"kind":"room","name":"{n}"}}}}"#);
+        apply_all(&mut level, &parse(&add("old")).unwrap()).unwrap();
+        let bad = format!(
+            r#"[{{"op":"clear"}},{},{{"op":"delete","names":["x"]}}]"#,
+            add("new")
+        );
+        assert!(apply_all(&mut level, &parse(&bad).unwrap()).is_err());
+        assert!(level.get("old").is_some(), "left as it was");
+        let good = format!(r#"[{{"op":"clear"}},{}]"#, add("new"));
+        apply_all(&mut level, &parse(&good).unwrap()).unwrap();
+        assert!(level.get("old").is_none() && level.get("new").is_some());
     }
 }

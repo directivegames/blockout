@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use blockout_core::check::Severity;
+use blockout_core::check::{Route, Severity};
 use blockout_core::command::{self, Command};
 use blockout_core::level::{Level, Preset};
 use blockout_core::plan::{self, PlanOptions};
@@ -13,10 +13,7 @@ use serde_json::{Value, json};
 /// Makes a new empty level file.
 pub fn new_level(path: &Path, preset: Preset, name: &str, force: bool) -> Result<String> {
     if path.exists() && !force {
-        bail!(
-            "{} already exists (pass --force to replace it)",
-            path.display()
-        );
+        bail!("{} already exists: use force to replace it", path.display());
     }
     let name = if name.is_empty() {
         path.file_name()
@@ -90,10 +87,22 @@ pub fn report_text(report: &Report) -> String {
         report.stats.reachable * 100.0
     );
     if let Some(r) = &report.route {
-        s += &format!(
-            "Route from start to goal: {:.1} m, about {:.1} s, {} jumps.\n",
-            r.length, r.seconds, r.jumps
-        );
+        s += &format!("Route from start to goal: {}\n", way(r));
+    }
+    if let Some(r) = &report.other_route {
+        s += &format!("Another way there: {}\n", way(r));
+    }
+    if !report.unreached.is_empty() {
+        let places: Vec<String> = report
+            .unreached
+            .iter()
+            .map(|u| {
+                let [x, y, z] = u.at;
+                let (name, area) = (&u.piece, u.area.max(1.0));
+                format!("{name} at ({x:.1}, {y:.1}, {z:.1}), {area:.0} m²")
+            })
+            .collect();
+        s += &format!("Largest places not reached: {}.\n", places.join("; "));
     }
     for (i, p) in report.problems.iter().enumerate() {
         let sev = match p.severity {
@@ -109,10 +118,25 @@ pub fn report_text(report: &Report) -> String {
     s
 }
 
+fn way(r: &Route) -> String {
+    let mut s = format!(
+        "{:.1} m, about {:.1} s, {} jumps",
+        r.length, r.seconds, r.jumps
+    );
+    if r.rides > 0 {
+        let rides = if r.rides == 1 { "ride" } else { "rides" };
+        s += &format!(", {} {rides} (lift, pad or teleporter)", r.rides);
+    }
+    if r.through.len() > 1 {
+        s += &format!(", through {}", r.through.join(", "));
+    }
+    s + "."
+}
+
 /// What to draw for `render`.
 #[derive(Debug, Clone)]
 pub struct RenderArgs {
-    /// plan, top, iso, eye:<marker>, camera:<marker>
+    /// plan, top, iso, eye:<marker>, camera:<marker>, at:<place>
     pub view: String,
     pub width: u32,
     pub height: u32,
@@ -125,6 +149,8 @@ pub struct RenderArgs {
     pub blockers: bool,
     /// Where the pictures of the level's materials are, to draw them.
     pub pictures: Option<Pictures>,
+    /// As play mode shows it, with the light of lamps (3D views).
+    pub light: bool,
     pub highlight: Vec<String>,
 }
 
@@ -140,6 +166,7 @@ impl Default for RenderArgs {
             checks: true,
             blockers: true,
             pictures: None,
+            light: false,
             highlight: Vec::new(),
         }
     }
@@ -147,8 +174,11 @@ impl Default for RenderArgs {
 
 /// Draws a level as PNG bytes.
 pub fn render(level: &Level, args: &RenderArgs) -> Result<Vec<u8>> {
-    let report = args.checks.then(|| check(level));
+    let report = (args.checks && !args.light).then(|| check(level));
     if args.view == "plan" {
+        if args.light {
+            bail!("the plan has no light: use another view, such as eye, iso or at:x,y,z>x,y,z");
+        }
         return plan::plan_png(
             level,
             &PlanOptions {
@@ -195,6 +225,13 @@ pub fn export(path: &Path, out: &Path) -> Result<String> {
         glb.len().div_ceil(1024),
         level.pieces.len()
     ))
+}
+
+/// The format of the pieces, groups and commands in `names`, with commas
+/// between them, or of everything.
+pub fn format_help(names: &str) -> Result<String> {
+    let names = names.split(',').map(str::trim).filter(|n| !n.is_empty());
+    blockout_core::format::format_help(&names.collect::<Vec<_>>())
 }
 
 pub fn schema() -> String {

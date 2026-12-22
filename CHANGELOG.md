@@ -5,13 +5,35 @@ The release workflow fails if the section is missing.
 
 ## Unreleased
 
+Better checks that say why and what to do, soft lamp shadows, and a much easier tool for AI agents.
+
+### New
+
+- The checks warn about places with no way out, such as a pit without stairs, a teleporter into a closed room, or one that comes out in lava.
+- Stairs and ramps that run into a ceiling or a floor are named, with the hole that would free them.
+- For a place the player cannot reach, the checks say what is in the way: a wall, a height, a gap or a blocked stair. Everything cut off together is one problem, not one each.
+- The checks also mention long falls on the way to the goal, storeys that do not quite meet, enemies the player cannot get to, and closed rooms without light in a level with lamps.
+- `blockout-cli check` tells which rooms the route goes through, another way to the goal if there is one, and where the largest places are that the player does not reach.
+- Ready-made groups for the command line and AI agents: a stairway with its hole and rails, a railing or bars, a torch with its lamp, and a pair of portals (the `build` command). `clear` empties a level, so a whole level can be replaced in one step.
+- `blockout-cli render --light` draws a level as play mode shows it, with the light of lamps. `--view "at:x,y,z>x,y,z"` looks from any point toward another, without a marker.
+- `blockout-cli play --from` starts at any marker or point. `--to` draws the way of the runs that failed, and a run tells how long the checks expected it to take.
+- `blockout-cli format` explains the level format in words, or only the pieces you name. AI agents get this instead of a long schema.
+
 ### Changes
 
 - The shadows of lamps have soft edges, and lit walls and floors throw a little light back into them. They were black blots with ragged edges. Working out the light takes longer in large levels.
+- A list of edits that fails names every command that is wrong, not only the first.
+- A bridge or gallery level with a storey belongs to that storey, in the tree and in its plan. The ceiling of a tall room no longer hides the plan of the storey above. Plans say where teleporters, lifts and jump pads from other storeys come out.
 
 ### Fixes
 
+- A hole that starts level with a ceiling goes right through it. Before, an invisible sliver stayed and blocked the way.
+- Thin walls are in the way wherever they stand. The checks could see a way through some of them.
+- The player no longer hangs in the air beside a railing or a ledge.
+- The computer player jumps over danger from low ledges, gets over high railings into a stairwell, and says when it needed more than one try.
 - Light close to a lamp fades softly. It was a flat disc with a hard edge.
+- The edges of things behind a wall no longer show through it.
+- A window that looks into a tall room of another storey says so in `describe`. It said "outside".
 
 ## 0.4.0 (2026-12-22)
 

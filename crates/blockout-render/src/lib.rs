@@ -22,7 +22,7 @@ pub use renderer::{Backdrop, Renderer, SAMPLE_COUNT};
 use blockout_core::check::Report;
 use blockout_core::geom::{Aabb, Built, build};
 use blockout_core::level::Level;
-use blockout_core::light::{Baked, Lights};
+use blockout_core::light::{Baked, Lights, gives_light};
 use blockout_core::material::{Material, Pictures};
 use glam::Vec3;
 
@@ -149,18 +149,31 @@ pub fn camera_for(view: &View, level: &Level, built: &Built, aspect: f32) -> Cam
 
 const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// Draws one picture of `level` without a window: RGBA8 rows, packed. With
-/// `report`, its route, problems and places to stand are drawn too. With
-/// `pictures`, materials are.
-pub fn render_image(
-    level: &Level,
-    report: Option<&Report>,
-    view: &View,
-    hide_blockers: bool,
-    pictures: Option<&Pictures>,
-    width: u32,
-    height: u32,
-) -> Result<Vec<u8>, String> {
+/// How [`render_image`] draws.
+#[derive(Default, Clone, Copy)]
+pub struct Picture<'a> {
+    pub width: u32,
+    pub height: u32,
+    /// Draw its route, problems and places to stand.
+    pub report: Option<&'a Report>,
+    pub hide_blockers: bool,
+    /// Draw materials, from here.
+    pub pictures: Option<&'a Pictures>,
+    /// As play mode shows it: sun, sky and the light of lamps, without
+    /// markers, notes and the report.
+    pub light: bool,
+}
+
+/// Draws one picture of `level` without a window: RGBA8 rows, packed.
+pub fn render_image(level: &Level, view: &View, how: &Picture) -> Result<Vec<u8>, String> {
+    let Picture {
+        width,
+        height,
+        pictures,
+        light,
+        ..
+    } = *how;
+    let report = how.report.filter(|_| !light);
     // Seen from a player's eyes, the marker the player stands on would
     // fill the view: leave it out.
     let trimmed;
@@ -190,6 +203,12 @@ pub fn render_image(
     let target = texture.create_view(&Default::default());
     let built = build(level);
     let lines = report.map(report_lines).unwrap_or_default();
+    let hide_ceilings = !matches!(view, View::Eye { .. } | View::Camera(_));
+    let shown = Shown {
+        ceilings: !hide_ceilings,
+        lifts: true,
+    };
+    let lit = (light && gives_light(level)).then(|| light_shown(level, &built, pictures, shown));
     let mut renderer = Renderer::new(&gpu.device, &gpu.queue, IMAGE_FORMAT);
     renderer.set_scene(
         &gpu.device,
@@ -198,16 +217,16 @@ pub fn render_image(
             level,
             built: &built,
             selected: &[],
-            hide_ceilings: !matches!(view, View::Eye { .. } | View::Camera(_)),
-            hide_blockers,
+            hide_ceilings,
+            hide_blockers: how.hide_blockers || light,
             lines: &lines,
             cells: report.map(|r| (r.cells.as_slice(), r.cell)),
-            show_markers: true,
+            show_markers: !light,
             backdrop: Backdrop::default(),
-            realistic: false,
+            realistic: light,
             hide_lifts: false,
             pictures,
-            light: None,
+            light: lit.as_ref().map(|l| &l.baked),
         },
     );
     let aspect = size.0 as f32 / size.1 as f32;
@@ -243,6 +262,22 @@ impl Lit {
 /// Works out the light in `level` as play mode draws it, with the materials
 /// from `pictures` or in plain colours. Takes from a moment to some seconds.
 pub fn light_level(level: &Level, built: &Built, pictures: Option<&Pictures>) -> Lit {
+    let shown = Shown {
+        ceilings: true,
+        lifts: false,
+    };
+    light_shown(level, built, pictures, shown)
+}
+
+/// Which parts are in the scene that gets the light. Light fits only the
+/// scene it was worked out for.
+#[derive(Clone, Copy)]
+struct Shown {
+    ceilings: bool,
+    lifts: bool,
+}
+
+fn light_shown(level: &Level, built: &Built, pictures: Option<&Pictures>, shown: Shown) -> Lit {
     let none = Pictures::default();
     let color = |m: &Material| textures::light_color(pictures.unwrap_or(&none), m);
     let lights = Lights::new(level, built, color);
@@ -250,14 +285,14 @@ pub fn light_level(level: &Level, built: &Built, pictures: Option<&Pictures>) ->
         level,
         built,
         selected: &[],
-        hide_ceilings: false,
+        hide_ceilings: !shown.ceilings,
         hide_blockers: true,
         lines: &[],
         cells: None,
         show_markers: false,
         backdrop: Backdrop::default(),
         realistic: true,
-        hide_lifts: true,
+        hide_lifts: !shown.lifts,
         pictures,
         light: None,
     });
@@ -402,6 +437,95 @@ mod tests {
         l
     }
 
+    fn picture(width: u32, height: u32) -> Picture<'static> {
+        Picture {
+            width,
+            height,
+            ..Picture::default()
+        }
+    }
+
+    #[test]
+    fn the_edges_of_what_is_behind_a_wall_do_not_show_through_it() {
+        let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = gpu::open() {
+            eprintln!("no GPU, skipped: {e}");
+            return;
+        }
+        let block = |name: &str, [y, z]: [f32; 2], size: [f32; 3]| {
+            Piece::Block(Block {
+                name: name.into(),
+                y,
+                z,
+                w: size[0],
+                h: size[1],
+                d: size[2],
+                ..Block::default()
+            })
+        };
+        let eye = View::Eye {
+            pos: Vec3::ZERO,
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+        };
+        let mut level = Level::new("t", Preset::Fps);
+        level
+            .pieces
+            .push(block("wall", [0.0, -12.0], [60.0, 30.0, 0.25]));
+        // The ground is as large as the level.
+        level
+            .pieces
+            .push(block("far", [0.0, -20.0], [1.0, 1.0, 1.0]));
+        let draw = |l: &Level| render_image(l, &eye, &picture(320, 200)).unwrap();
+        let before = draw(&level);
+        level
+            .pieces
+            .push(block("torch", [1.0, -12.3], [0.3, 0.6, 0.2]));
+        assert!(draw(&level) == before, "it shows through");
+    }
+
+    #[test]
+    fn a_picture_with_light_shows_the_lamps() {
+        let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = gpu::open() {
+            eprintln!("no GPU, skipped: {e}");
+            return;
+        }
+        let mut level = Level::new("t", Preset::Fps);
+        level.pieces.push(Piece::Room(Room {
+            name: "cellar".into(),
+            ceiling: true,
+            ..Room::default()
+        }));
+        let mut draw = |lamp: f32| {
+            level.pieces.truncate(1);
+            // Its platform is in the picture too.
+            level.pieces.push(Piece::Lift(blockout_core::level::Lift {
+                name: "lift".into(),
+                x: 2.0,
+                ..Default::default()
+            }));
+            level.pieces.push(Piece::Lamp(Lamp {
+                name: "bulb".into(),
+                x: lamp,
+                y: 2.0,
+                ..Lamp::default()
+            }));
+            let eye = View::Eye {
+                pos: Vec3::new(0.0, 0.0, 3.0),
+                yaw_deg: 0.0,
+                pitch_deg: 0.0,
+            };
+            let how = Picture {
+                light: true,
+                ..picture(160, 100)
+            };
+            let px = render_image(&level, &eye, &how).unwrap();
+            px.iter().map(|v| u64::from(*v)).sum::<u64>()
+        };
+        assert!(draw(0.0) > draw(30.0) * 11 / 10);
+    }
+
     #[test]
     fn a_level_renders_headless() {
         let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
@@ -413,7 +537,13 @@ mod tests {
         let report = blockout_core::check::check(&level);
         let out = std::env::var_os("BLOCKOUT_RENDER_SAMPLES").map(std::path::PathBuf::from);
         for (name, view) in [("iso", View::Iso), ("top", View::Top)] {
-            let px = render_image(&level, Some(&report), &view, false, None, 640, 400).unwrap();
+            let px = {
+                let how = Picture {
+                    report: Some(&report),
+                    ..picture(640, 400)
+                };
+                render_image(&level, &view, &how).unwrap()
+            };
             assert_eq!(px.len(), 640 * 400 * 4);
             let first = &px[0..4];
             assert!(
@@ -429,7 +559,7 @@ mod tests {
             yaw_deg: 90.0,
             pitch_deg: -5.0,
         };
-        let px = render_image(&level, None, &eye, false, None, 320, 200).unwrap();
+        let px = render_image(&level, &eye, &picture(320, 200)).unwrap();
         if let Some(dir) = &out {
             save_png(&dir.join("sample-eye.png"), 320, 200, &px).unwrap();
         }
@@ -448,8 +578,13 @@ mod tests {
             yaw_deg: 90.0,
             pitch_deg: -5.0,
         };
-        let draw =
-            |level: &Level, hide| render_image(level, None, &eye, hide, None, 160, 100).unwrap();
+        let draw = |level: &Level, hide_blockers| {
+            let how = Picture {
+                hide_blockers,
+                ..picture(160, 100)
+            };
+            render_image(level, &eye, &how).unwrap()
+        };
         let before = draw(&level, false);
         level.pieces.push(Piece::Block(Block {
             name: "clip".into(),
@@ -500,7 +635,11 @@ mod tests {
         };
         // The middle of the image: how much red it has over green.
         let red = |level: &Level, pictures| {
-            let px = render_image(level, None, &eye, false, pictures, 160, 100).unwrap();
+            let how = Picture {
+                pictures,
+                ..picture(160, 100)
+            };
+            let px = render_image(level, &eye, &how).unwrap();
             let at = (50 * 160 + 80) * 4;
             i32::from(px[at]) - i32::from(px[at + 1])
         };

@@ -134,7 +134,10 @@ fn the_checks_go_up_by_jump_pad_and_find_everything() {
     // Without the ways up, the upper half is out of reach.
     l.pieces
         .retain(|p| !matches!(p, Piece::JumpPad(_) | Piece::Lift(_)));
-    assert_eq!(whole(&l).len(), 2);
+    // One error says so for all that is up there.
+    let errors = whole(&l);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].contains(", nor "), "{errors:?}");
 }
 
 /// The tables of a finished level with the shapes and texts of an editor

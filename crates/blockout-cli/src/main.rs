@@ -30,29 +30,38 @@ Commands:
       A short text summary: rooms, connections, pieces, markers, checks.
   check <file> [--json]
       Run the checks. Exit code 1 when there are errors.
-  render <file> --out <png> [--view plan|top|iso|eye:<marker>|camera:<marker>]
+  render <file> --out <png> [--view plan|top|iso|eye:<marker>|camera:<marker>|
+         at:<x,y,z>x,y,z>|at:<x,y,z,facing,pitch>] [--light]
          [--size <w>x<h>] [--floor <name>] [--cut <height>] [--no-labels] [--no-checks]
          [--no-blockers] [--no-materials] [--highlight <name,name>]
-      Draw the level. The plan view needs no graphics card.
+      Draw the level. The plan view needs no graphics card. at: is a camera
+      anywhere, from a point toward another. --light draws a 3D view as play
+      mode does, with the light of lamps.
   diff <old> <new> --out <png>
       Draw what changed: added green, removed red, changed amber.
-  play <file> [--route <points.json>] [--to <marker,marker|all>] [--out <png>] [--walk]
+  play <file> [--route <points.json>] [--to <marker,marker|all>]
+       [--from <marker | x,y,z>] [--out <png>] [--walk]
       Run a headless player along the route from the checks (or the given
       points, [[x,y,z],...]). Prints where it got to, as JSON. With --to it
-      goes from the start to each of these markers in a run of its own.
+      goes to each of these markers in a run of its own; all is every marker
+      the player must reach, so no enemies. It starts at the start marker,
+      or at --from. --out draws its way (with --to, of the runs that failed).
   import <file | folder> --out <file | folder> [--map <name>] [--force]
       Turn levels of Quake III Arena (.bsp, .map or .pk3) into level files.
   export <file> --out <glb>
       Export for game engines and Blender (glTF binary).
+  format [<name,name>]
+      The level format in words: every field of the pieces, groups and edit
+      commands, or only of these (room, stairs, stairway, set, player...).
   schema
-      The JSON Schema of the level file and of edit commands.
+      The same as JSON Schema, for programs.
   mcp
       Run as an MCP server on stdin and stdout, for AI agents.
 
   -V, --version   print the version
   -h, --help      print this help
 
-Level files: axes x east, y up, z south; metres. See `schema`.";
+Level files: axes x east, y up, z south; metres. See `format`.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,6 +89,7 @@ const SWITCHES: &[&str] = &[
     "no-checks",
     "no-blockers",
     "no-materials",
+    "light",
     "walk",
     "help",
 ];
@@ -213,9 +223,12 @@ fn run(args: &[String]) -> Result<ExitCode> {
         "play" => {
             let level = Level::load(&a.file(0, "<file>")?)?;
             if let Some(to) = a.get("to") {
-                let (runs, whole) = play::play_to(&level, to, !a.has("walk"))?;
-                println!("{runs}");
-                return Ok(ExitCode::from(u8::from(!whole)));
+                let runs = play::play_to(&level, to, a.get("from"), !a.has("walk"))?;
+                if let Some(out) = a.get("out") {
+                    write(Path::new(out), &play::trail_png(&level, &runs.failed)?)?;
+                }
+                println!("{}", runs.text);
+                return Ok(ExitCode::from(u8::from(!runs.whole)));
             }
             let route =
                 match a.get("route") {
@@ -227,18 +240,21 @@ fn run(args: &[String]) -> Result<ExitCode> {
                     }
                     None => None,
                 };
-            let result = play::play(&level, route, !a.has("walk"))?;
-            let failed = !result.complete;
+            let run = play::play(&level, route, a.get("from"), !a.has("walk"))?;
             if let Some(out) = a.get("out") {
-                let png = play::trail_png(&level, &result)?;
+                let png = play::trail_png(&level, std::slice::from_ref(&run.result.trail))?;
                 write(Path::new(out), &png)?;
             }
-            println!("{}", play::summary(&result));
-            if failed {
+            println!("{}", play::summary(&run));
+            if !run.result.complete {
                 return Ok(ExitCode::from(1));
             }
         }
         "export" => println!("{}", ops::export(&a.file(0, "<file>")?, &a.out()?)?),
+        "format" => {
+            let names = a.pos.join(",");
+            print!("{}", ops::format_help(&names)?);
+        }
         "schema" => println!("{}", ops::schema()),
         "mcp" => mcp::serve()?,
         other => bail!("unknown command {other:?}\n\n{USAGE}"),
@@ -262,6 +278,7 @@ fn render_args(a: &Args) -> Result<ops::RenderArgs> {
         r.cut = Some(c.parse().context("--cut wants a height in metres")?);
     }
     r.floor = a.get("floor").map(str::to_string);
+    r.light = a.has("light");
     r.labels = !a.has("no-labels");
     r.checks = !a.has("no-checks");
     r.blockers = !a.has("no-blockers");

@@ -49,6 +49,9 @@ pub struct BotResult {
     pub fell: bool,
     /// Touched a danger shape.
     pub died: bool,
+    /// Where it got nowhere and went back for another try.
+    #[serde(default)]
+    pub retries: Vec<[f32; 3]>,
     /// What happened, in one sentence.
     pub message: String,
 }
@@ -151,6 +154,7 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
     let mut best = f32::INFINITY;
     let mut last_progress = 0.0f32;
     let mut stall = 0.0f32;
+    let retries = std::cell::RefCell::new(Vec::new());
     let result = |reached: usize,
                   t: f32,
                   trail: Vec<[f32; 3]>,
@@ -165,7 +169,12 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
         stuck_at: stuck_at.map(|v| v.to_array()),
         fell,
         died,
-        message,
+        message: match retries.borrow().len() {
+            0 => message,
+            1 => format!("{message} It got stuck on the way and needed another try."),
+            n => format!("{message} It got stuck on the way and needed {n} more tries."),
+        },
+        retries: retries.borrow().clone(),
     };
     let total = waypoints.len();
     let mut rides = 0;
@@ -298,6 +307,7 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
             });
             if let Some(k) = back {
                 tries += 1;
+                retries.borrow_mut().push(s.feet.to_array());
                 next = k;
                 best = f32::INFINITY;
                 last_progress = t;
@@ -350,10 +360,26 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
         // The point is down below the edge the player stands on: over it,
         // the way the route goes.
         let over = lift.is_none() && s.grounded && d.y < -REACH_Y && dist < p.radius + 0.6;
-        let (d, dist) = if over {
+        let drop = if over && off_edge.is_none_or(|e| e.0 != next || e.3 < 1) {
+            sim.drop_spot(wp)
+        } else {
+            None
+        };
+        let (d, dist) = if let Some(to) = drop {
+            // A look at the time, so that this does not go on for ever.
+            let since = off_edge.filter(|e| e.0 == next).map_or(t, |e| e.2);
+            off_edge = Some((next, Vec3::ZERO, since, usize::from(t - since > 1.5)));
+            last_progress = t;
+            let d = (to - s.feet).with_y(0.0);
+            (d, d.length())
+        } else if over {
             // Keeps to one way for a while, then tries another.
             let (way, since, tries) = match off_edge {
-                Some((n, way, since, tries)) if n == next && t - since < 0.7 => (way, since, tries),
+                Some((n, way, since, tries))
+                    if n == next && t - since < 0.7 && way != Vec3::ZERO =>
+                {
+                    (way, since, tries)
+                }
                 last => {
                     let tries = last.filter(|l| l.0 == next).map_or(0, |l| l.3 + 1);
                     let before = if next == 0 {
@@ -416,20 +442,31 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
             // (b) The floor ends just ahead and the point is farther on.
             if dist > 1.0 {
                 let ahead = s.feet + forward_dir(yaw) * (p.radius + 0.15) + Vec3::Y * 0.5;
-                let ground = sim.raycast(ahead, Vec3::NEG_Y, 0.5 + p.step + 0.3);
+                // Danger is no ground, however little lower it is.
+                let ground = sim.safe_ground(ahead, 0.5 + p.step + 0.3);
                 // Farther than walking off the edge gets.
                 let falls = (2.0 * -d.y.min(0.0) / p.gravity).sqrt();
-                if ground.is_none() && (d.y > -p.step * 2.0 || dist > horiz * falls + p.radius) {
+                if !ground && (d.y > -p.step * 2.0 || dist > horiz * falls + p.radius) {
                     jump = true;
                     // Too slow for how far it is: run up.
                     let up = p.jump_speed();
                     let air = (up + (up * up - 2.0 * p.gravity * d.y).max(0.0).sqrt()) / p.gravity;
-                    let behind = s.feet - forward_dir(yaw) * 1.2;
-                    if horiz < (dist / air).min(speed) * 0.9
+                    // Straight back, or to a side where that is no floor.
+                    let behind = [1.2, 0.8, 0.5]
+                        .into_iter()
+                        .flat_map(|far| [0.0, 0.6, -0.6, 1.2, -1.2].map(|turn| (far, turn)))
+                        .map(|(far, turn)| s.feet - forward_dir(yaw + turn) * far)
+                        .find(|b| sim.safe_ground(*b + Vec3::Y * 0.5, 0.5 + p.step));
+                    // Speed from the way here does not help around a corner.
+                    let along = s.velocity.dot(forward_dir(yaw));
+                    // Where it comes down, gaining speed in the air.
+                    let gain = (speed - along).powi(2) / (2.0 * sim.air_accel());
+                    let far = speed * air - gain;
+                    let down = s.feet + forward_dir(yaw) * far + Vec3::Y * (d.y + 0.5);
+                    let short = far < dist && !sim.safe_ground(down, 0.5 + p.step);
+                    if short
                         && run_up.is_none_or(|(n, _)| n != next)
-                        && sim
-                            .raycast(behind + Vec3::Y * 0.5, Vec3::NEG_Y, 0.5 + p.step)
-                            .is_some()
+                        && let Some(behind) = behind
                     {
                         run_up = Some((next, Some((behind, t + 1.0))));
                         jump = false;
@@ -456,7 +493,8 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
             let on = (*w - wp).with_y(0.0).normalize_or_zero();
             on.dot(d.with_y(0.0).normalize_or_zero()) > 0.9
         });
-        let mut forward = if dist < brake && s.grounded && !straight && !over {
+        let aimed = !over || drop.is_some();
+        let mut forward = if dist < brake && s.grounded && !(straight && !over) && aimed {
             (dist / brake).max(0.3)
         } else {
             1.0
@@ -557,7 +595,7 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
 mod tests {
     use super::*;
     use blockout_core::level::{
-        Block, Dir, Marker, MarkerType, Opening, Piece, Player, Preset, Room, Stairs,
+        Block, Dir, Marker, MarkerType, Opening, Piece, Player, Preset, Role, Room, Stairs,
     };
 
     fn marker(name: &str, t: MarkerType, x: f32, y: f32, z: f32) -> Piece {
@@ -576,13 +614,12 @@ mod tests {
         let report = blockout_core::check(level);
         let route = report.route.expect("the check finds a route");
         let points: Vec<Vec3> = route.points.iter().map(|p| Vec3::from(*p)).collect();
-        let start = level.start().unwrap();
-        play_route(
-            level,
-            Vec3::new(start.x, start.y, start.z),
-            &points,
-            &BotOptions::default(),
-        )
+        play_route(level, start_of(level), &points, &BotOptions::default())
+    }
+
+    fn start_of(level: &Level) -> Vec3 {
+        let m = level.start().unwrap();
+        Vec3::new(m.x, m.y, m.z)
     }
 
     #[test]
@@ -732,7 +769,9 @@ mod tests {
             ..Marker::default()
         };
         l.pieces.push(Piece::Marker(gem.clone()));
-        let route = blockout_core::check::routes_to(&l, &["gem"]).remove(0);
+        let route = blockout_core::check::routes_to(&l, start_of(&l), &["gem"])
+            .unwrap()
+            .remove(0);
         let points: Vec<Vec3> = route.unwrap().points.into_iter().map(Vec3::from).collect();
         let b = blockout_core::check::touch(&l.player, &gem);
         let opts = BotOptions {
@@ -767,5 +806,69 @@ mod tests {
         ];
         let r = play_route(&l, start, &below, &BotOptions::default());
         assert!(r.complete, "{}", r.message);
+    }
+
+    /// Lava with a ledge on both sides, `h` high.
+    fn lava_level(h: f32) -> Level {
+        let mut l = Level::new("t", Preset::Fps);
+        l.pieces.push(Piece::Room(Room {
+            name: "a".into(),
+            w: 8.0,
+            d: 16.0,
+            ..Room::default()
+        }));
+        for (name, z, d, h, role) in [
+            ("ledge", 3.5, 5.0, h, Role::Floor),
+            ("stone", -3.3, 5.0, h, Role::Floor),
+            ("lava", 0.0, 15.6, 0.1, Role::Danger),
+        ] {
+            l.pieces.push(Piece::Block(Block {
+                name: name.into(),
+                z,
+                w: if role == Role::Danger { 7.6 } else { 4.0 },
+                h,
+                d,
+                role,
+                ..Block::default()
+            }));
+        }
+        l.pieces
+            .push(marker("start", MarkerType::Start, 0.0, h, 5.0));
+        l.pieces
+            .push(marker("goal", MarkerType::Goal, 0.0, h, -5.0));
+        l
+    }
+
+    #[test]
+    fn the_headless_player_jumps_over_danger_from_a_low_ledge_too() {
+        for h in [0.2, 0.4, 1.0] {
+            let r = run_route(&lava_level(h));
+            assert!(r.complete, "ledge {h}: {}", r.message);
+        }
+    }
+
+    #[test]
+    fn a_run_that_needed_another_try_says_so() {
+        let mut l = Level::new("t", Preset::Fps);
+        l.pieces.push(Piece::Room(Room {
+            name: "a".into(),
+            ..Room::default()
+        }));
+        l.pieces.push(Piece::Block(Block {
+            name: "wall".into(),
+            z: -1.0,
+            w: 8.0,
+            d: 0.5,
+            h: 3.0,
+            ..Block::default()
+        }));
+        let r = play_route(
+            &l,
+            Vec3::new(0.0, 0.0, 3.0),
+            &[Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, -3.0)],
+            &BotOptions::default(),
+        );
+        assert!(!r.complete && !r.retries.is_empty(), "{}", r.message);
+        assert!(r.message.contains("tr"), "{}", r.message);
     }
 }
