@@ -541,6 +541,9 @@ fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         }
         s.tree.focused = false;
     }
+    if pressed(egui::Key::J) {
+        ed.join_rooms();
+    }
     if pressed(egui::Key::F) {
         ed.frame_pending = true;
     }
@@ -680,6 +683,9 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                     }
                     if item(ui, nav, "Duplicate Again", "Ctrl+Shift+D") {
                         ed.duplicate_again();
+                    }
+                    if item(ui, nav, "Join Rooms", "J") {
+                        ed.join_rooms();
                     }
                     if item(ui, nav, "Delete", "Del") {
                         ed.delete_selection();
@@ -1056,6 +1062,15 @@ fn side_panel(ui: &mut egui::Ui, s: &mut Session) {
                         many => {
                             ui.strong(format!("{} pieces selected", many.len()));
                             ui.label("Drag or use the arrow keys to move them together.");
+                            if ed.selected_rooms().len() > 1 {
+                                let join = ui.button("Join rooms (J)");
+                                let join = join.on_hover_text(
+                                    "Opens the walls between rooms that touch, to make one space of them",
+                                );
+                                if join.clicked() {
+                                    ed.join_rooms();
+                                }
+                            }
                             if ui.button("Duplicate").clicked() {
                                 ed.duplicate_selection();
                             }
@@ -1576,6 +1591,7 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                         ("With W: drag a piece or an arrow", "move it"),
                         ("Shift+drag", "copy instead of move"),
                         ("Tab", "the corners and sides of a piece; Tab again: done"),
+                        ("J", "join the selected rooms: open the wall between them"),
                         ("Hold V, hold X", "snap to corners, leave the grid"),
                         ("[ and ]", "a finer, a coarser grid"),
                         ("Esc while dragging", "put it back"),

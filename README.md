@@ -51,6 +51,7 @@ The window shows the level in 3D and from above, side by side. The shelf over th
 | Tab, with a piece selected | show its corners and sides; Tab again when done |
 | With the corners shown: drag a square, a round dot | move a corner; push or pull a side |
 | With the corners shown: click, Shift+click, draw a box | choose corners, to drag them together or nudge them with the arrow keys |
+| J, with rooms selected that touch | join them: the wall between them opens. This is how to make an L-shaped room |
 | Shift+drag | copy instead of move |
 | Ctrl+Shift+D | copy again, as far on as the last copy |
 | Hold V while dragging | snap to the corners of other pieces |

@@ -10,6 +10,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
   - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
   - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
   - `checkpoint.rs`: copies of a level file to go back to, and undo for changes from outside the app, in `.checkpoints` beside the file.
+  - `join.rs`: opening the wall between rooms that touch.
   - `shape.rs`: the corners and sides of a piece, and moving them.
   - `transform.rs`: turning and scaling pieces, their sizes and corners.
   - `group.rs`: ready-made groups of pieces (stairway, railing, torch, portals, a room beside another), added by the `build` command.

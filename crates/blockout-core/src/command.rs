@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::floor::{Floor, Floors, LEAST_APART, round};
 use crate::group::Group;
+use crate::join::join;
 use crate::level::{Level, Piece, Player, Preset};
 use crate::material::Material;
 use crate::shape::move_corners;
@@ -75,6 +76,10 @@ pub enum Command {
         corners: Vec<[f32; 3]>,
         by: [f32; 3],
     },
+    /// Make one space of rooms that touch: the wall between them opens from
+    /// end to end and from floor to top. Doors in that part of the wall go.
+    /// To close it again, delete the new opening.
+    Join { names: Vec<String> },
     /// Delete pieces. Deleting a room deletes its openings.
     Delete { names: Vec<String> },
     /// Rename a piece. Openings follow a renamed room.
@@ -151,6 +156,7 @@ impl Command {
             Command::Rotate { names, .. } => format!("Rotate {}", list(names)),
             Command::Scale { names, .. } => format!("Scale {}", list(names)),
             Command::MoveCorners { name, .. } => format!("Move corners of {name}"),
+            Command::Join { names } => format!("Join {}", list(names)),
             Command::Delete { names } => format!("Delete {}", list(names)),
             Command::Rename { name, to } => format!("Rename {name} to {to}"),
             Command::Duplicate { names, .. } => format!("Duplicate {}", list(names)),
@@ -403,6 +409,14 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
             let i = index(level, name)?;
             move_corners(level, i, corners, *by)?;
             out.changed.push(name.clone());
+        }
+        Command::Join { names } => {
+            for name in names {
+                index(level, name)?;
+            }
+            let joined = join(level, names)?;
+            out.created.extend(joined.created);
+            out.deleted.extend(joined.deleted);
         }
         Command::Delete { names } => {
             for name in names {

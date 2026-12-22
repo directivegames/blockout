@@ -981,6 +981,33 @@ impl Editor {
         self.run("Duplicate", vec![Command::Duplicate { names, by }]);
     }
 
+    /// The selected rooms.
+    pub fn selected_rooms(&self) -> Vec<String> {
+        let rooms = self.selection.iter();
+        rooms
+            .filter(|n| self.level.room(n).is_some())
+            .cloned()
+            .collect()
+    }
+
+    /// Opens the walls between the selected rooms.
+    pub fn join_rooms(&mut self) {
+        let names = self.selected_rooms();
+        if names.len() < 2 {
+            return self.say("Select two rooms that touch first: Shift+click adds one.");
+        }
+        let selection = self.selection.clone();
+        self.seal();
+        if self.run(
+            &format!("Join {}", names.join(", ")),
+            vec![Command::Join { names }],
+        ) {
+            // The rooms stay selected, not the new openings.
+            self.select_all(selection);
+            self.say("Joined: they are one space now.");
+        }
+    }
+
     /// Makes the grid finer or coarser: half or twice the step.
     pub fn change_grid(&mut self, by: f32) {
         let grid = (self.level.grid * by).clamp(0.0625, 8.0);

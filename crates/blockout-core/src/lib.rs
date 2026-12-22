@@ -24,6 +24,7 @@ pub mod geom;
 pub mod gltf;
 pub mod group;
 pub mod hull;
+mod join;
 pub mod level;
 pub mod light;
 pub mod material;

@@ -1589,3 +1589,33 @@ fn a_click_on_another_piece_goes_to_its_corners_and_delete_spares_the_piece() {
     assert_eq!(rig.ed().tool, Tool::Corners);
     assert!(rig.ed().corners.is_empty());
 }
+
+#[test]
+fn j_joins_two_rooms_as_one_undo_step_and_keeps_them_selected() {
+    let mut level = Level::new("t", Preset::Fps);
+    for (name, x) in [("a", 0.0), ("b", 8.0)] {
+        level.pieces.push(Piece::Room(blockout_core::level::Room {
+            name: name.into(),
+            x,
+            w: 8.0,
+            d: 8.0,
+            ..Default::default()
+        }));
+    }
+    let Some(mut rig) = Rig::new(level.clone(), None) else {
+        return;
+    };
+    let (a, b) = (rig.plan(0.0, 1.0), rig.plan(8.0, 1.0));
+    rig.click(a);
+    rig.tap(Key::J);
+    assert_eq!(rig.ed().level, level, "one room is not enough");
+    rig.mods = Modifiers::SHIFT;
+    rig.click(b);
+    rig.mods = Modifiers::NONE;
+    rig.step(1);
+    rig.tap(Key::J);
+    assert_eq!(rig.ed().level.pieces.len(), 3);
+    assert_eq!(rig.ed().selection, ["a", "b"]);
+    rig.undo();
+    assert_eq!(rig.ed().level, level);
+}
