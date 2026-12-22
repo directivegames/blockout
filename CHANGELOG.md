@@ -5,6 +5,7 @@ The release workflow fails if the section is missing.
 
 ## Unreleased
 
+- A new app icon: a staircase of blocks with an orange one on top.
 - File > Import Quake III level… turns levels of Quake III Arena into Blockout levels: `.bsp`, `.map`, or one from a `.pk3`. You need your own copy of the game. `blockout-cli import` and AI agents can convert a whole folder at once.
 - Materials: pictures on the pieces of a level, with gloss, glow and see-through parts. Levels imported from Quake III Arena bring theirs. The Materials button on the toolbar (F4, also while playing) turns them on and off. `blockout-cli render --no-materials` leaves them out.
 - Lamps: a new piece that gives light in play mode, with a colour, a brightness and a beam. Walls keep the light out, and rooms without a window are dark until you hang one. Materials can give light too. Levels imported from Quake III Arena bring their lamps and glowing panels, so they look much closer to the game.
