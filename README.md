@@ -68,7 +68,7 @@ The window shows the level in 3D and from above, side by side. The tree on the l
 | Alt or F10; Alt and a first letter | open the menus, or one of them (then arrow keys, Enter, Esc) |
 | F1 | all keys |
 
-While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, M to hide or show the map, L to turn the realistic light off or on, F4 to turn materials off or on, N to drop a note, Esc to go back to editing.
+While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, M to hide or show the map, L to turn the realistic light off or on, F4 to turn materials off or on, N to drop a note. Esc frees the mouse; Esc again, or a click in the view, takes it back. Going to another window frees it too, and does not stop playing. To stop playing, press Ctrl+P, or Esc and then the Stop playing button.
 
 Playing shows the level in daylight: a sun with shadows, darker corners, and surfaces that take the light as real ones do. L goes back to the plain look, which draws faster. From behind you see a mannequin as tall as the level's player. It stands, walks, runs, crouches, jumps and lands as you do, and sets its feet on the steps it climbs.
 

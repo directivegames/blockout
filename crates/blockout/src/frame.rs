@@ -83,6 +83,7 @@ impl Frame {
                 ed,
                 play: None,
                 look: (0.0, 0.0),
+                mouse_free: false,
                 help: false,
                 ask: None,
                 pick: None,
@@ -117,6 +118,7 @@ impl Frame {
         ed.seal();
         self.s.play = Some(Play::new(&ed.level, feet, yaw));
         self.s.look = (0.0, 0.0);
+        self.s.mouse_free = false;
     }
 
     /// The floor under the middle of the 3D view, and the view's heading.

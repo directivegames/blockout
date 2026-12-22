@@ -66,7 +66,7 @@ Rules for editing:
 
 | # | Feature | Detail |
 | --- | --- | --- |
-| 1 | Start | P plays from the player start. Shift+P plays from where the camera is. Esc returns to editing with the camera where you were |
+| 1 | Start | P plays from the player start. Shift+P plays from where the camera is. Ctrl+P, or Esc and then Stop playing, returns to editing with the camera where you were |
 | 2 | Controls | WASD to move, mouse to look, Space to jump, Ctrl to crouch, Shift to run, F to fly through walls, V to switch first and third person |
 | 3 | True size | The player's height, width, speeds, jump and step height come from step 1 of the workflow, the same numbers the checks use |
 | 4 | On screen | Speed, a timer from start to goal, and the name of the room you are in |

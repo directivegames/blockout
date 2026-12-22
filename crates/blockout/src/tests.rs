@@ -155,6 +155,13 @@ impl Rig {
         });
     }
 
+    fn stop_play(&mut self) {
+        self.mods = Modifiers::CTRL | Modifiers::COMMAND;
+        self.tap(Key::P);
+        self.mods = Modifiers::NONE;
+        self.step(1);
+    }
+
     fn tap(&mut self, key: Key) {
         self.key(key, true);
         self.step(1);
@@ -262,8 +269,8 @@ fn playing_walks_forward_and_leaves_a_trail() {
     // The start faces north: one second of walking goes about 4.5 m north.
     let moved = start.z - feet.z;
     assert!((3.0..=5.5).contains(&moved), "moved {moved} m north");
-    rig.tap(Key::Escape);
-    assert!(rig.frame.s.play.is_none(), "Esc stops play mode");
+    rig.stop_play();
+    assert!(rig.frame.s.play.is_none(), "Ctrl+P stops play mode");
     assert_eq!(rig.ed().trails.len(), 1);
     assert!(rig.ed().trails[0].len() > 5);
     // It shows only when asked for, in View > Show play trails.
@@ -677,7 +684,7 @@ fn the_menus_work_without_a_mouse() {
     rig.tap(Key::Enter);
     rig.step(2);
     assert!(rig.frame.s.play.is_some(), "Play from Camera");
-    rig.tap(Key::Escape);
+    rig.stop_play();
 
     // Alt+E opens Edit. Esc closes it and leaves the selection alone.
     rig.mods = Modifiers::ALT;
@@ -957,6 +964,35 @@ fn a_file_with_several_levels_asks_which_and_escape_closes_the_list() {
     rig.tap(Key::Escape);
     assert!(rig.frame.s.pick.is_none());
     assert_eq!(rig.ed().level.name, name);
+}
+
+#[test]
+fn escape_frees_the_mouse_and_play_goes_on() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let middle = Pos2::new(W as f32 / 2.0, H as f32 / 2.0);
+    rig.tap(Key::P);
+    assert!(rig.frame.s.holds_mouse());
+    rig.tap(Key::Escape);
+    assert!(rig.frame.s.play.is_some(), "Esc does not stop play mode");
+    assert!(!rig.frame.s.holds_mouse());
+    // Esc again takes the mouse back.
+    rig.tap(Key::Escape);
+    assert!(rig.frame.s.play.is_some() && rig.frame.s.holds_mouse());
+    rig.tap(Key::Escape);
+    assert!(!rig.frame.s.holds_mouse());
+    // A click in the view takes the mouse back.
+    rig.click(middle);
+    assert!(rig.frame.s.play.is_some() && rig.frame.s.holds_mouse());
+    // The card that shows while the mouse is free has the way out.
+    rig.tap(Key::Escape);
+    let button = Pos2::new(middle.x, H as f32 * 0.3 + 16.0);
+    rig.click(button);
+    assert!(rig.frame.s.play.is_none(), "Stop playing");
+    // The next time, playing has the mouse from the start.
+    rig.tap(Key::P);
+    assert!(rig.frame.s.holds_mouse());
 }
 
 #[test]

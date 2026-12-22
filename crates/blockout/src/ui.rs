@@ -88,6 +88,8 @@ pub struct Session {
     pub play: Option<Play>,
     /// Mouse movement since the last frame, while playing.
     pub look: (f32, f32),
+    /// Esc has freed the mouse while playing.
+    pub mouse_free: bool,
     /// The help window is open.
     pub help: bool,
     /// The question about unsaved changes. The app asks it here, not in a
@@ -124,6 +126,11 @@ impl Session {
         {
             self.ed.say(format!("Could not save the settings: {e:#}"));
         }
+    }
+
+    /// Playing, and the mouse turns the player's head.
+    pub fn holds_mouse(&self) -> bool {
+        self.play.is_some() && !self.mouse_free
     }
 
     fn toggle_materials(&mut self) {
@@ -1534,7 +1541,11 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                             "Playing: F, V, M, L, N",
                             "fly, third person, map, light, drop a note",
                         ),
-                        ("Playing: Esc", "back to editing"),
+                        (
+                            "Playing: Esc",
+                            "free the mouse (Esc again or a click takes it back)",
+                        ),
+                        ("Playing: Ctrl+P", "stop playing"),
                     ];
                     for (k, v) in rows {
                         ui.strong(k);
@@ -1556,7 +1567,7 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         s.settings.realistic = !s.settings.realistic;
         s.save_settings();
     }
-    let (dt, keys, esc, toggle_fly, toggle_view, note) = ui.input(|i| {
+    let (dt, keys, esc, stop, toggle_fly, toggle_view, note) = ui.input(|i| {
         let k = |a: egui::Key, b: egui::Key| (i.key_down(a) as i32 - i.key_down(b) as i32) as f32;
         (
             i.stable_dt,
@@ -1570,14 +1581,25 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
                 look: (0.0, 0.0),
             },
             i.key_pressed(egui::Key::Escape),
+            i.modifiers.command && i.key_pressed(egui::Key::P),
             i.key_pressed(egui::Key::F),
             i.key_pressed(egui::Key::V),
             i.key_pressed(egui::Key::N),
         )
     });
-    if esc {
+    if stop {
         out.actions.push(Action::StopPlay);
     }
+    if esc {
+        s.mouse_free = !s.mouse_free;
+    }
+    if s.mouse_free {
+        let id = egui::Id::unique("play_view");
+        if ui.interact(rect, id, egui::Sense::click()).clicked() {
+            s.mouse_free = false;
+        }
+    }
+    let mouse_free = s.mouse_free;
     let Some(play) = &mut s.play else { return };
     if toggle_fly {
         play.toggle_fly();
@@ -1642,6 +1664,7 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     }
     if let Some((m, t)) = &play.message
         && play.time - t < 4.0
+        && !mouse_free
     {
         let g = painter.layout_no_wrap(m.clone(), egui::FontId::proportional(20.0), Color32::WHITE);
         let at = egui::pos2(
@@ -1658,7 +1681,7 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         );
         painter.galley(at, g, Color32::WHITE);
     }
-    let hint = "WASD move · mouse look · Space jump · Shift run · Ctrl crouch · F fly · V view · M map · L light · F4 materials · N note · Esc edit";
+    let hint = "WASD move · mouse look · Space jump · Shift run · Ctrl crouch · F fly · V view · M map · L light · F4 materials · N note · Esc free mouse · Ctrl+P stop";
     let g = painter.layout_no_wrap(
         hint.into(),
         egui::FontId::proportional(13.0),
@@ -1674,6 +1697,32 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         Color32::from_black_alpha(120),
     );
     painter.galley(at, g, Color32::WHITE);
+    if mouse_free && paused_mouse(ui, rect) {
+        out.actions.push(Action::StopPlay);
+    }
+}
+
+/// Over the view while Esc has freed the mouse: how to go on, and the way
+/// out. Gives whether the way out was clicked.
+fn paused_mouse(ui: &mut egui::Ui, rect: egui::Rect) -> bool {
+    let size = egui::vec2(250.0, 92.0);
+    let at = egui::pos2(rect.center().x, rect.top() + rect.height() * 0.3);
+    let card = egui::Rect::from_center_size(at, size);
+    ui.painter()
+        .rect_filled(card, 8.0, Color32::from_black_alpha(190));
+    ui.painter().text(
+        card.center_top() + egui::vec2(0.0, 24.0),
+        egui::Align2::CENTER_CENTER,
+        "Click the view or press Esc to go on",
+        egui::FontId::proportional(15.0),
+        Color32::WHITE,
+    );
+    let place = egui::Rect::from_center_size(
+        card.center_bottom() - egui::vec2(0.0, 30.0),
+        egui::vec2(190.0, 30.0),
+    );
+    ui.put(place, egui::Button::new("Stop playing  (Ctrl+P)"))
+        .clicked()
 }
 
 fn drop_note(ed: &mut Editor, feet: Vec3, time: f32) {

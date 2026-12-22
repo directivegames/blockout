@@ -74,7 +74,7 @@ impl Play {
             respawn: (feet, yaw),
             deaths: 0,
             checkpoints: Vec::new(),
-            message: Some(("Esc: back to editing".into(), 0.0)),
+            message: Some(("Esc: free the mouse   ·   Ctrl+P: stop playing".into(), 0.0)),
             spawns: marker_spots(MarkerType::Spawn)
                 .map(|m| (Vec3::new(m.x, m.y, m.z), m.facing.to_radians()))
                 .collect(),

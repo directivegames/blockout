@@ -172,7 +172,7 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         let Some(state) = &mut self.state else { return };
         if let DeviceEvent::MouseMotion { delta } = event
-            && state.frame.s.play.is_some()
+            && state.frame.s.holds_mouse()
         {
             state.frame.s.look.0 += delta.0 as f32;
             state.frame.s.look.1 += delta.1 as f32;
@@ -198,8 +198,8 @@ impl ApplicationHandler for App {
                 state.close_level(Then::Quit, event_loop);
             }
             WindowEvent::Focused(false) if state.frame.s.play.is_some() => {
-                // Let go of the mouse when the window loses focus.
-                state.frame.stop_play();
+                // Let go of the mouse, but play on: a click takes it back.
+                state.frame.s.mouse_free = true;
                 state.window.request_redraw();
             }
             // The system's new theme takes the title bar with it.
@@ -282,9 +282,9 @@ impl State {
         }
     }
 
-    /// Locks and hides the mouse while playing.
+    /// Locks and hides the mouse while playing, until Esc frees it.
     fn sync_lock(&mut self) {
-        let want = self.frame.s.play.is_some();
+        let want = self.frame.s.holds_mouse();
         if want == self.locked {
             return;
         }
