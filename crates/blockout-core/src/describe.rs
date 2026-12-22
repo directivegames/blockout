@@ -5,7 +5,11 @@ use std::fmt::Write as _;
 
 use crate::check::Report;
 use crate::floor::Floors;
+use crate::geom::{piece_bounds, ride};
 use crate::level::{Dir, Level, Piece, Room};
+
+/// At most this many of the pieces that are not rooms or markers are listed.
+const MOST_LISTED: usize = 80;
 
 /// The level in a few lines of plain text. With `report`, the check results
 /// are added at the end.
@@ -144,11 +148,32 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
                     | Piece::Stairs(_)
                     | Piece::Pillar(_)
                     | Piece::Cut(_)
+                    | Piece::Brush(_)
+                    | Piece::Curve(_)
+                    | Piece::Lift(_)
+                    | Piece::JumpPad(_)
+                    | Piece::Teleporter(_)
             )
         })
         .collect();
     if !others.is_empty() {
         let _ = writeln!(s, "\nOther pieces:");
+        // What carries the player says the most, so it comes first.
+        let mut others = others;
+        others.sort_by_key(|p| ride(level, p).is_none());
+        if others.len() > MOST_LISTED {
+            let mut count: std::collections::BTreeMap<&str, usize> = Default::default();
+            for p in &others[MOST_LISTED..] {
+                *count.entry(p.kind()).or_default() += 1;
+            }
+            let left: Vec<String> = count.iter().map(|(k, n)| format!("{n} {k}")).collect();
+            let _ = writeln!(
+                s,
+                "(the first {MOST_LISTED}; not listed: {})",
+                left.join(", ")
+            );
+            others.truncate(MOST_LISTED);
+        }
         for p in others {
             let line = match p {
                 Piece::Block(b) => format!(
@@ -198,6 +223,51 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
                 Piece::Cut(b) => format!(
                     "- cut {}: {} x {} x {} m hole at ({}, {}, {})",
                     b.name, b.w, b.h, b.d, b.x, b.y, b.z
+                ),
+                Piece::Brush(b) => {
+                    let Some(size) = piece_bounds(level, p).map(|b| b.size()) else {
+                        continue;
+                    };
+                    format!(
+                        "- brush {} ({}): {} corners, {:.2} x {:.2} x {:.2} m (w x h x d) at ({}, {}, {})",
+                        b.name,
+                        b.role.name(),
+                        b.points.len(),
+                        size.x,
+                        size.y,
+                        size.z,
+                        b.x,
+                        b.y,
+                        b.z
+                    )
+                }
+                Piece::Curve(b) => {
+                    let Some(size) = piece_bounds(level, p).map(|b| b.size()) else {
+                        continue;
+                    };
+                    format!(
+                        "- curve {} ({}): {:.2} x {:.2} x {:.2} m (w x h x d) at ({}, {}, {})",
+                        b.name,
+                        b.role.name(),
+                        size.x,
+                        size.y,
+                        size.z,
+                        b.x,
+                        b.y,
+                        b.z
+                    )
+                }
+                Piece::Lift(b) => format!(
+                    "- lift {}: {} x {} m, from ({}, {}, {}) to ({}, {}, {}) in {} s, waiting {} s at each end",
+                    b.name, b.w, b.d, b.x, b.y, b.z, b.to_x, b.to_y, b.to_z, b.seconds, b.wait
+                ),
+                Piece::JumpPad(b) => format!(
+                    "- jump pad {}: {} x {} m at ({}, {}, {}), throws the player to a top at ({}, {}, {})",
+                    b.name, b.w, b.d, b.x, b.y, b.z, b.to_x, b.to_y, b.to_z
+                ),
+                Piece::Teleporter(b) => format!(
+                    "- teleporter {}: at ({}, {}, {}), comes out at ({}, {}, {}) facing {}°",
+                    b.name, b.x, b.y, b.z, b.to_x, b.to_y, b.to_z, b.facing
                 ),
                 _ => continue,
             };
@@ -256,8 +326,8 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
         if let Some(route) = &r.route {
             let _ = writeln!(
                 s,
-                "Route from start to goal: {:.1} m, about {:.1} s, {} jumps.",
-                route.length, route.seconds, route.jumps
+                "Route from start to goal: {:.1} m, about {:.1} s, {} jumps, {} rides.",
+                route.length, route.seconds, route.jumps, route.rides
             );
         }
         for p in &r.problems {

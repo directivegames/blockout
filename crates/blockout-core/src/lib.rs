@@ -4,9 +4,11 @@
 //! - [`level`]: the level file and its pieces.
 //! - [`command`]: the one list of edits, and undo.
 //! - [`geom`]: shapes built from pieces.
+//! - [`hull`]: free-form solids and curves.
 //! - [`check`]: reach and the design checks.
 //! - [`describe`]: a text summary.
 //! - [`plan`]: the top-down plan image, drawn on the CPU.
+//! - [`quake`]: levels of Quake III Arena, turned into ours.
 //! - [`gltf`]: export for game engines and Blender.
 
 pub mod check;
@@ -15,8 +17,10 @@ pub mod describe;
 pub mod floor;
 pub mod geom;
 pub mod gltf;
+pub mod hull;
 pub mod level;
 pub mod plan;
+pub mod quake;
 pub mod settings;
 
 use std::path::PathBuf;

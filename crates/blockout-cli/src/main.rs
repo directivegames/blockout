@@ -3,6 +3,7 @@
 //! through the same command list as the app, so an open Blockout window
 //! reloads the file and shows the change.
 
+mod import;
 mod mcp;
 mod ops;
 mod play;
@@ -19,7 +20,7 @@ use blockout_core::level::{Level, Preset};
 const USAGE: &str = "Usage: blockout-cli <command> [options]
 
 Commands:
-  new <file> [--preset fps|third_person|platformer] [--name <title>] [--force]
+  new <file> [--preset fps|third_person|platformer|arena] [--name <title>] [--force]
       Make an empty level.
   edit <file> [<commands.json> | -] [--cmd '<json>'] [--dry-run]
       Apply edits (one command or a list) as one change. Prints what changed
@@ -30,13 +31,16 @@ Commands:
       Run the checks. Exit code 1 when there are errors.
   render <file> --out <png> [--view plan|top|iso|eye:<marker>|camera:<marker>]
          [--size <w>x<h>] [--floor <name>] [--cut <height>] [--no-labels] [--no-checks]
-         [--highlight <name,name>]
+         [--no-blockers] [--highlight <name,name>]
       Draw the level. The plan view needs no graphics card.
   diff <old> <new> --out <png>
       Draw what changed: added green, removed red, changed amber.
-  play <file> [--route <points.json>] [--out <png>] [--walk]
+  play <file> [--route <points.json>] [--to <marker,marker|all>] [--out <png>] [--walk]
       Run a headless player along the route from the checks (or the given
-      points, [[x,y,z],...]). Prints where it got to, as JSON.
+      points, [[x,y,z],...]). Prints where it got to, as JSON. With --to it
+      goes from the start to each of these markers in a run of its own.
+  import <file | folder> --out <file | folder> [--map <name>] [--force]
+      Turn levels of Quake III Arena (.bsp, .map or .pk3) into level files.
   export <file> --out <glb>
       Export for game engines and Blender (glTF binary).
   schema
@@ -73,6 +77,7 @@ const SWITCHES: &[&str] = &[
     "dry-run",
     "no-labels",
     "no-checks",
+    "no-blockers",
     "walk",
     "help",
 ];
@@ -190,8 +195,23 @@ fn run(args: &[String]) -> Result<ExitCode> {
             write(&out, &png)?;
             println!("Wrote {}.", out.display());
         }
+        "import" => {
+            let (lines, whole) = import::import(
+                &a.file(0, "<file>")?,
+                a.get("map"),
+                &a.out()?,
+                a.has("force"),
+            )?;
+            println!("{}", lines.join("\n"));
+            return Ok(ExitCode::from(u8::from(!whole)));
+        }
         "play" => {
             let level = Level::load(&a.file(0, "<file>")?)?;
+            if let Some(to) = a.get("to") {
+                let (runs, whole) = play::play_to(&level, to, !a.has("walk"))?;
+                println!("{runs}");
+                return Ok(ExitCode::from(u8::from(!whole)));
+            }
             let route =
                 match a.get("route") {
                     Some(p) => {
@@ -239,6 +259,7 @@ fn render_args(a: &Args) -> Result<ops::RenderArgs> {
     r.floor = a.get("floor").map(str::to_string);
     r.labels = !a.has("no-labels");
     r.checks = !a.has("no-checks");
+    r.blockers = !a.has("no-blockers");
     if let Some(h) = a.get("highlight") {
         r.highlight = h.split(',').map(|s| s.trim().to_string()).collect();
     }

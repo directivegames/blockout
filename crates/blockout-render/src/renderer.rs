@@ -94,14 +94,15 @@ struct Pbr {
     targets: Option<PbrTargets>,
 }
 
-/// A shape that moves every frame: the mannequin.
+/// What moves every frame: the lifts and the mannequin.
 struct Figure {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     /// Indices to draw; 0 draws nothing.
     count: u32,
-    /// Only its shadow shows: the camera is in its head.
-    shadow_only: bool,
+    /// How many of them the camera sees; the others only throw a shadow.
+    /// Those are the body's when the camera is in its head.
+    seen: u32,
 }
 
 /// Triangles on the GPU.
@@ -632,16 +633,17 @@ impl Renderer {
         self.upload(device, &geo);
     }
 
-    /// The mannequin for the next frame, or none. It moves every frame, so
-    /// it is apart from the level. `shadow_only` hides it and keeps its
-    /// shadow, for the view from its eyes.
+    /// The lifts and the mannequin for the next frame, or none. They move
+    /// every frame, so they are apart from the level. The camera sees the
+    /// first `seen` indices; the others only throw a shadow, for the view
+    /// from the body's own eyes.
     pub fn set_figure(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        figure: Option<(&Tris, bool)>,
+        figure: Option<(&Tris, u32)>,
     ) {
-        let Some((tris, shadow_only)) = figure else {
+        let Some((tris, seen)) = figure.filter(|(t, _)| !t.indices.is_empty()) else {
             self.figure = None;
             return;
         };
@@ -663,14 +665,14 @@ impl Renderer {
                 vertices: make(wgpu::BufferUsages::VERTEX, vertices.len()),
                 indices: make(wgpu::BufferUsages::INDEX, indices.len()),
                 count: 0,
-                shadow_only,
+                seen,
             });
         }
         if let Some(f) = &mut self.figure {
             queue.write_buffer(&f.vertices, 0, vertices);
             queue.write_buffer(&f.indices, 0, indices);
             f.count = tris.indices.len() as u32;
-            f.shadow_only = shadow_only;
+            f.seen = seen;
         }
     }
 
@@ -809,9 +811,9 @@ impl Renderer {
         if let Some(t) = &self.scene.solid {
             draw(&mut pass, solid, t);
         }
-        if let Some(f) = self.figure.as_ref().filter(|f| !f.shadow_only) {
+        if let Some(f) = &self.figure {
             pass.set_pipeline(solid);
-            f.draw(&mut pass, 0..1);
+            f.draw(&mut pass, f.seen, 0..1);
         }
         if let Some((buf, n)) = &self.scene.lines {
             pass.set_pipeline(&self.lines);
@@ -861,12 +863,8 @@ impl Renderer {
                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..t.count, 0, instance.clone());
             }
-            if let Some(f) = self
-                .figure
-                .as_ref()
-                .filter(|f| !(from_eye && f.shadow_only))
-            {
-                f.draw(&mut pass, instance);
+            if let Some(f) = &self.figure {
+                f.draw(&mut pass, if from_eye { f.seen } else { f.count }, instance);
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -891,10 +889,10 @@ impl Renderer {
 }
 
 impl Figure {
-    fn draw(&self, pass: &mut wgpu::RenderPass, instance: std::ops::Range<u32>) {
+    fn draw(&self, pass: &mut wgpu::RenderPass, count: u32, instance: std::ops::Range<u32>) {
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.count, 0, instance);
+        pass.draw_indexed(0..count, 0, instance);
     }
 }
 

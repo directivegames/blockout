@@ -4,15 +4,18 @@
 //!
 //! Axes: Y is up, metres. Seen from above, north is -Z, south +Z, east +X,
 //! west -X. Pieces are placed by the centre of their footprint (`x`, `z`) and
-//! the height of their bottom (`y`). Everything is axis-aligned.
+//! the height of their bottom (`y`). Boxes line up with the axes; brushes and
+//! curves take any form.
 
 use std::collections::HashSet;
 
 use anyhow::{Result, bail};
+use glam::Vec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::floor::{Floor, LEAST_APART};
+use crate::hull::Hull;
 
 /// The value of [`Level::format`] this version writes and reads.
 pub const FORMAT: &str = "blockout/1";
@@ -90,16 +93,25 @@ pub enum Preset {
     ThirdPerson,
     /// Platformer: higher, longer jumps.
     Platformer,
+    /// Fast arena shooter, sized and moving like the player of Quake III
+    /// Arena at 32 of its units to the metre.
+    Arena,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::Fps, Preset::ThirdPerson, Preset::Platformer];
+    pub const ALL: [Preset; 4] = [
+        Preset::Fps,
+        Preset::ThirdPerson,
+        Preset::Platformer,
+        Preset::Arena,
+    ];
 
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "fps" => Some(Self::Fps),
             "third_person" | "third-person" | "tps" => Some(Self::ThirdPerson),
             "platformer" => Some(Self::Platformer),
+            "arena" | "quake" | "quake3" => Some(Self::Arena),
             _ => None,
         }
     }
@@ -109,6 +121,7 @@ impl Preset {
             Self::Fps => "First person",
             Self::ThirdPerson => "Third person",
             Self::Platformer => "Platformer",
+            Self::Arena => "Arena shooter (Quake III)",
         }
     }
 }
@@ -147,6 +160,17 @@ impl Player {
                 jump: 2.5,
                 step: 0.45,
                 slope: 50.0,
+                gravity: 25.0,
+            },
+            Preset::Arena => Self {
+                height: 1.75,
+                radius: 0.47,
+                eye: 1.5625,
+                walk: 5.0,
+                run: 10.0,
+                jump: 1.46,
+                step: 0.5625,
+                slope: 45.6,
                 gravity: 25.0,
             },
         }
@@ -244,10 +268,12 @@ pub enum Role {
     Blocker,
     /// Decoration: drawn, but the player walks through it.
     Deco,
+    /// Water: drawn see-through; the player swims in it.
+    Water,
 }
 
 impl Role {
-    pub const ALL: [Role; 8] = [
+    pub const ALL: [Role; 9] = [
         Role::Solid,
         Role::Floor,
         Role::Wall,
@@ -256,6 +282,7 @@ impl Role {
         Role::Danger,
         Role::Blocker,
         Role::Deco,
+        Role::Water,
     ];
 
     /// The colour shapes of this role are drawn in, as sRGB.
@@ -269,18 +296,25 @@ impl Role {
             Role::Danger => [0.88, 0.28, 0.24],
             Role::Blocker => [0.64, 0.45, 0.88],
             Role::Deco => [0.62, 0.74, 0.86],
+            Role::Water => [0.20, 0.50, 0.80],
         }
     }
 
     /// The player collides with it.
     pub fn collides(self) -> bool {
-        self != Role::Deco
+        !matches!(self, Role::Deco | Role::Water)
+    }
+
+    /// Drawn so that what is behind it shows.
+    pub fn see_through(self) -> bool {
+        matches!(self, Role::Blocker | Role::Water)
     }
 
     /// The player may stand on its top. Not on walls: their tops are too
-    /// thin and rarely meant to be walked on (use `solid` for that).
+    /// thin and rarely meant to be walked on (use `solid` for that). A
+    /// blocker holds the player up like anything solid.
     pub fn standable(self) -> bool {
-        !matches!(self, Role::Wall | Role::Danger | Role::Blocker | Role::Deco)
+        !matches!(self, Role::Wall | Role::Danger | Role::Deco | Role::Water)
     }
 
     pub fn name(self) -> &'static str {
@@ -293,6 +327,7 @@ impl Role {
             Role::Danger => "danger",
             Role::Blocker => "blocker",
             Role::Deco => "deco",
+            Role::Water => "water",
         }
     }
 }
@@ -306,6 +341,11 @@ pub enum Piece {
     Ramp(Ramp),
     Stairs(Stairs),
     Pillar(Pillar),
+    Brush(Brush),
+    Curve(Curve),
+    Lift(Lift),
+    JumpPad(JumpPad),
+    Teleporter(Teleporter),
     Opening(Opening),
     Cut(Cut),
     Marker(Marker),
@@ -498,6 +538,254 @@ impl Default for Pillar {
     }
 }
 
+/// A free-form solid: flat faces stretched around its corners. It has no
+/// dents; make those from several brushes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Brush {
+    pub name: String,
+    /// Where the corners are measured from: for a new brush, the middle of
+    /// its bottom.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// The corners as [x, y, z] from there, 4 to 128 of them in any order.
+    pub points: Vec<[f32; 3]>,
+    pub role: Role,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            points: Self::prism(&[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]], 2.0),
+            role: Role::Solid,
+        }
+    }
+}
+
+impl Brush {
+    /// The corners of an upright solid with the footprint `around` (x, z).
+    pub fn prism(around: &[[f32; 2]], h: f32) -> Vec<[f32; 3]> {
+        [0.0, h]
+            .iter()
+            .flat_map(|&y| around.iter().map(move |&[x, z]| [x, y, z]))
+            .collect()
+    }
+
+    /// The corners in the level.
+    pub fn corners(&self) -> Vec<Vec3> {
+        let at = Vec3::new(self.x, self.y, self.z);
+        self.points.iter().map(|p| at + Vec3::from(*p)).collect()
+    }
+}
+
+/// A smooth curved sheet, such as an arch, a pipe or a round wall. It is
+/// drawn through a net of points: in each direction every other point, from
+/// the first, lies on it, and those between pull it toward them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Curve {
+    pub name: String,
+    /// Where the points are measured from.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// How many points are in a row: 3, 5, 7 and so on.
+    pub width: u32,
+    /// The points as [x, y, z], row after row. The number of rows is odd
+    /// too, and at least 3.
+    pub points: Vec<[f32; 3]>,
+    /// How thick the sheet is.
+    pub thick: f32,
+    pub role: Role,
+}
+
+impl Default for Curve {
+    fn default() -> Self {
+        // An arch, 4 m wide, 2 m high and 2 m deep.
+        let arch = [[-2.0, 0.0], [-2.0, 2.0], [0.0, 2.0], [2.0, 2.0], [2.0, 0.0]];
+        Self {
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            width: 5,
+            points: [-1.0, 0.0, 1.0]
+                .iter()
+                .flat_map(|&z| arch.iter().map(move |&[x, y]| [x, y, z]))
+                .collect(),
+            thick: 0.1,
+            role: Role::Solid,
+        }
+    }
+}
+
+impl Curve {
+    /// How many points a row has, and how many rows there are.
+    pub fn size(&self) -> (usize, usize) {
+        let cols = self.width as usize;
+        (cols, self.points.len().checked_div(cols).unwrap_or(0))
+    }
+}
+
+/// A platform that goes to and fro between two places, and carries the
+/// player.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lift {
+    pub name: String,
+    /// The middle of its bottom, where it starts.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+    pub h: f32,
+    pub d: f32,
+    /// The middle of its bottom at the other end.
+    pub to_x: f32,
+    pub to_y: f32,
+    pub to_z: f32,
+    /// How long one way takes, in seconds.
+    pub seconds: f32,
+    /// How long it waits at each end, in seconds.
+    pub wait: f32,
+}
+
+impl Default for Lift {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 2.0,
+            h: 0.25,
+            d: 2.0,
+            to_x: 0.0,
+            to_y: 3.0,
+            to_z: 0.0,
+            seconds: 2.0,
+            wait: 1.5,
+        }
+    }
+}
+
+impl Lift {
+    /// How far it has moved from its start after `time` seconds.
+    pub fn moved(&self, time: f32) -> Vec3 {
+        let way = Vec3::new(self.to_x - self.x, self.to_y - self.y, self.to_z - self.z);
+        let half = self.wait + self.seconds;
+        let t = time.rem_euclid(half * 2.0);
+        let there = ((t - self.wait) / self.seconds).clamp(0.0, 1.0);
+        let back = ((t - half - self.wait) / self.seconds).clamp(0.0, 1.0);
+        way * (there - back)
+    }
+}
+
+/// A pad that throws the player to the top of an arc.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct JumpPad {
+    pub name: String,
+    /// The middle of its bottom.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+    pub h: f32,
+    pub d: f32,
+    /// The top of the arc the player's feet follow, starting from the middle
+    /// of the pad. They come down again as far beyond it.
+    pub to_x: f32,
+    pub to_y: f32,
+    pub to_z: f32,
+}
+
+impl Default for JumpPad {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 2.0,
+            h: 0.25,
+            d: 2.0,
+            to_x: 0.0,
+            to_y: 5.0,
+            to_z: -4.0,
+        }
+    }
+}
+
+impl JumpPad {
+    /// The velocity the pad gives, and the seconds to the top of the arc.
+    pub fn launch(&self, gravity: f32) -> (Vec3, f32) {
+        let rise = (self.to_y - self.y).max(0.1);
+        let time = (2.0 * rise / gravity).sqrt();
+        let v = Vec3::new(
+            (self.to_x - self.x) / time,
+            gravity * time,
+            (self.to_z - self.z) / time,
+        );
+        (v, time)
+    }
+
+    /// The feet's way through the air, up to twice the time to the top.
+    pub fn arc(&self, gravity: f32) -> Vec<Vec3> {
+        let (v, top) = self.launch(gravity);
+        let from = Vec3::new(self.x, self.y, self.z);
+        (0..=32)
+            .map(|i| {
+                let t = top * i as f32 / 16.0;
+                from + v * t - Vec3::Y * (gravity * t * t / 2.0)
+            })
+            .collect()
+    }
+}
+
+/// A box that takes the player somewhere else at once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Teleporter {
+    pub name: String,
+    /// The middle of its bottom.
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+    pub h: f32,
+    pub d: f32,
+    /// Where the player's feet come out.
+    pub to_x: f32,
+    pub to_y: f32,
+    pub to_z: f32,
+    /// Which way the player faces then, degrees clockwise from north.
+    pub facing: f32,
+}
+
+impl Default for Teleporter {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.5,
+            h: 2.5,
+            d: 0.5,
+            to_x: 0.0,
+            to_y: 0.0,
+            to_z: 6.0,
+            facing: 180.0,
+        }
+    }
+}
+
 /// A door or window in one wall of a room. It also cuts the wall of a room
 /// that shares that wall.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -565,6 +853,8 @@ impl Default for Cut {
 pub enum MarkerType {
     /// Where the player starts. One per level.
     Start,
+    /// Another place a player can appear, as in games for several players.
+    Spawn,
     /// Where the level ends.
     Goal,
     Checkpoint,
@@ -576,8 +866,9 @@ pub enum MarkerType {
 }
 
 impl MarkerType {
-    pub const ALL: [MarkerType; 6] = [
+    pub const ALL: [MarkerType; 7] = [
         MarkerType::Start,
+        MarkerType::Spawn,
         MarkerType::Goal,
         MarkerType::Checkpoint,
         MarkerType::Enemy,
@@ -588,6 +879,7 @@ impl MarkerType {
     pub fn color(self) -> [f32; 3] {
         match self {
             MarkerType::Start => [0.20, 0.80, 0.35],
+            MarkerType::Spawn => [0.55, 0.85, 0.45],
             MarkerType::Goal => [0.98, 0.80, 0.15],
             MarkerType::Checkpoint => [0.20, 0.75, 0.90],
             MarkerType::Enemy => [0.90, 0.20, 0.25],
@@ -600,13 +892,14 @@ impl MarkerType {
     pub fn must_reach(self) -> bool {
         matches!(
             self,
-            MarkerType::Goal | MarkerType::Checkpoint | MarkerType::Pickup
+            MarkerType::Goal | MarkerType::Checkpoint | MarkerType::Pickup | MarkerType::Spawn
         )
     }
 
     pub fn name(self) -> &'static str {
         match self {
             MarkerType::Start => "start",
+            MarkerType::Spawn => "spawn",
             MarkerType::Goal => "goal",
             MarkerType::Checkpoint => "checkpoint",
             MarkerType::Enemy => "enemy",
@@ -666,6 +959,11 @@ impl Piece {
             Piece::Ramp(p) => &p.name,
             Piece::Stairs(p) => &p.name,
             Piece::Pillar(p) => &p.name,
+            Piece::Brush(p) => &p.name,
+            Piece::Curve(p) => &p.name,
+            Piece::Lift(p) => &p.name,
+            Piece::JumpPad(p) => &p.name,
+            Piece::Teleporter(p) => &p.name,
             Piece::Opening(p) => &p.name,
             Piece::Cut(p) => &p.name,
             Piece::Marker(p) => &p.name,
@@ -680,6 +978,11 @@ impl Piece {
             Piece::Ramp(p) => &mut p.name,
             Piece::Stairs(p) => &mut p.name,
             Piece::Pillar(p) => &mut p.name,
+            Piece::Brush(p) => &mut p.name,
+            Piece::Curve(p) => &mut p.name,
+            Piece::Lift(p) => &mut p.name,
+            Piece::JumpPad(p) => &mut p.name,
+            Piece::Teleporter(p) => &mut p.name,
             Piece::Opening(p) => &mut p.name,
             Piece::Cut(p) => &mut p.name,
             Piece::Marker(p) => &mut p.name,
@@ -694,6 +997,11 @@ impl Piece {
             Piece::Ramp(_) => "ramp",
             Piece::Stairs(_) => "stairs",
             Piece::Pillar(_) => "pillar",
+            Piece::Brush(_) => "brush",
+            Piece::Curve(_) => "curve",
+            Piece::Lift(_) => "lift",
+            Piece::JumpPad(_) => "jump_pad",
+            Piece::Teleporter(_) => "teleporter",
             Piece::Opening(_) => "opening",
             Piece::Cut(_) => "cut",
             Piece::Marker(m) => m.marker.name(),
@@ -710,6 +1018,11 @@ impl Piece {
             Piece::Ramp(p) => Some([p.x, p.y, p.z]),
             Piece::Stairs(p) => Some([p.x, p.y, p.z]),
             Piece::Pillar(p) => Some([p.x, p.y, p.z]),
+            Piece::Brush(p) => Some([p.x, p.y, p.z]),
+            Piece::Curve(p) => Some([p.x, p.y, p.z]),
+            Piece::Lift(p) => Some([p.x, p.y, p.z]),
+            Piece::JumpPad(p) => Some([p.x, p.y, p.z]),
+            Piece::Teleporter(p) => Some([p.x, p.y, p.z]),
             Piece::Cut(p) => Some([p.x, p.y, p.z]),
             Piece::Marker(p) => Some([p.x, p.y, p.z]),
             Piece::Note(p) => Some([p.x, p.y, p.z]),
@@ -718,7 +1031,7 @@ impl Piece {
     }
 
     /// Moves the piece by `by`. An opening slides along its wall by the part
-    /// of `by` that runs along it.
+    /// of `by` that runs along it. A teleporter's way out stays.
     pub fn translate(&mut self, by: [f32; 3]) {
         let [dx, dy, dz] = by;
         macro_rules! shift {
@@ -734,6 +1047,23 @@ impl Piece {
             Piece::Ramp(p) => shift!(p),
             Piece::Stairs(p) => shift!(p),
             Piece::Pillar(p) => shift!(p),
+            Piece::Brush(p) => shift!(p),
+            Piece::Curve(p) => shift!(p),
+            // The other end goes along: the way stays the same.
+            Piece::Lift(p) => {
+                shift!(p);
+                p.to_x += dx;
+                p.to_y += dy;
+                p.to_z += dz;
+            }
+            Piece::JumpPad(p) => {
+                shift!(p);
+                p.to_x += dx;
+                p.to_y += dy;
+                p.to_z += dz;
+            }
+            // The way out stays: it is a place of its own.
+            Piece::Teleporter(p) => shift!(p),
             Piece::Cut(p) => shift!(p),
             Piece::Marker(p) => shift!(p),
             Piece::Note(p) => shift!(p),
@@ -753,6 +1083,11 @@ impl Piece {
             Piece::Ramp(p) => &mut p.y,
             Piece::Stairs(p) => &mut p.y,
             Piece::Pillar(p) => &mut p.y,
+            Piece::Brush(p) => &mut p.y,
+            Piece::Curve(p) => &mut p.y,
+            Piece::Lift(p) => &mut p.y,
+            Piece::JumpPad(p) => &mut p.y,
+            Piece::Teleporter(p) => &mut p.y,
             Piece::Cut(p) => &mut p.y,
             Piece::Marker(p) => &mut p.y,
             Piece::Note(p) => &mut p.y,
@@ -768,6 +1103,8 @@ impl Piece {
             Piece::Ramp(p) => Some(p.role),
             Piece::Stairs(p) => Some(p.role),
             Piece::Pillar(p) => Some(p.role),
+            Piece::Brush(p) => Some(p.role),
+            Piece::Curve(p) => Some(p.role),
             _ => None,
         }
     }
@@ -922,6 +1259,16 @@ impl Level {
                 Piece::Stairs(b) => vec![("w", b.w), ("h", b.h), ("d", b.d)],
                 Piece::Pillar(b) => vec![("radius", b.radius), ("h", b.h)],
                 Piece::Cut(b) => vec![("w", b.w), ("h", b.h), ("d", b.d)],
+                Piece::JumpPad(b) => vec![("w", b.w), ("h", b.h), ("d", b.d)],
+                Piece::Teleporter(b) => vec![("w", b.w), ("h", b.h), ("d", b.d)],
+                Piece::Lift(b) => vec![
+                    ("w", b.w),
+                    ("h", b.h),
+                    ("d", b.d),
+                    ("seconds", b.seconds),
+                    ("wait", b.wait),
+                ],
+                Piece::Curve(c) => vec![("thick", c.thick)],
                 Piece::Opening(o) => vec![("width", o.width), ("height", o.height)],
                 _ => vec![],
             };
@@ -929,6 +1276,56 @@ impl Level {
                 if !(v > 0.0 && v.is_finite()) {
                     bail!("{}: {field} must be more than 0 (it is {v})", p.name());
                 }
+            }
+        }
+        for p in &self.pieces {
+            match p {
+                Piece::Brush(b) => {
+                    if !(4..=128).contains(&b.points.len()) {
+                        bail!(
+                            "{}: points must be 4 to 128 corners (it has {})",
+                            b.name,
+                            b.points.len()
+                        );
+                    }
+                    if !b.points.iter().flatten().all(|v| v.is_finite()) {
+                        bail!("{}: a corner is not a number", b.name);
+                    }
+                    if Hull::new(&b.corners()).is_none() {
+                        bail!(
+                            "{}: its corners are all in one plane, so it has no inside",
+                            b.name
+                        );
+                    }
+                }
+                Piece::Curve(c) => {
+                    let (cols, rows) = c.size();
+                    if cols < 3
+                        || cols % 2 == 0
+                        || rows < 3
+                        || rows % 2 == 0
+                        || cols * rows != c.points.len()
+                    {
+                        bail!(
+                            "{}: a curve needs an odd number of points each way, at least 3 by 3 (it has {} points in rows of {})",
+                            c.name,
+                            c.points.len(),
+                            c.width
+                        );
+                    }
+                    if !c.points.iter().flatten().all(|v| v.is_finite()) {
+                        bail!("{}: a point is not a number", c.name);
+                    }
+                }
+                Piece::JumpPad(j) if j.to_y <= j.y => {
+                    bail!(
+                        "{}: to_y ({}) must be higher than the pad ({})",
+                        j.name,
+                        j.to_y,
+                        j.y
+                    );
+                }
+                _ => {}
             }
         }
         for (i, f) in self.floors.iter().enumerate() {

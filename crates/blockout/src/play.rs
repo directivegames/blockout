@@ -43,6 +43,8 @@ pub struct Play {
     pub message: Option<(String, f32)>,
     pub goals: Vec<(String, Vec3)>,
     checkpoint_spots: Vec<(String, Vec3, f32)>,
+    /// Where the player can appear again, in turn.
+    spawns: Vec<(Vec3, f32)>,
 }
 
 const SENSITIVITY: f32 = 0.0022;
@@ -73,6 +75,9 @@ impl Play {
             deaths: 0,
             checkpoints: Vec::new(),
             message: Some(("Esc: back to editing".into(), 0.0)),
+            spawns: marker_spots(MarkerType::Spawn)
+                .map(|m| (Vec3::new(m.x, m.y, m.z), m.facing.to_radians()))
+                .collect(),
             goals: marker_spots(MarkerType::Goal)
                 .map(|m| (m.name.clone(), Vec3::new(m.x, m.y, m.z)))
                 .collect(),
@@ -112,6 +117,9 @@ impl Play {
             pitch: self.pitch,
         };
         let state = *self.sim.step(dt, &input);
+        if let Some(yaw) = self.sim.take_turn() {
+            self.yaw = yaw;
+        }
         let up = self.sim.level_player().height * 0.4;
         let motion = self.motion();
         self.body.update(dt, &motion, |at| {
@@ -159,8 +167,14 @@ impl Play {
             } else {
                 "Touched danger"
             };
-            self.say(format!("{why}: back to the last checkpoint"));
-            let (p, yaw) = self.respawn;
+            // A level with several places to appear uses them in turn.
+            let (p, yaw) = if self.checkpoints.is_empty() && !self.spawns.is_empty() {
+                self.say(why);
+                self.spawns[self.deaths as usize % self.spawns.len()]
+            } else {
+                self.say(format!("{why}: back to the last checkpoint"));
+                self.respawn
+            };
             self.sim.spawn(p);
             self.yaw = yaw;
             self.pitch = 0.0;
@@ -203,13 +217,25 @@ impl Play {
         }
     }
 
-    /// The player's body, and whether only its shadow shows: from its own
-    /// eyes, or with a wall pushing the camera into it.
-    pub fn figure(&self, camera: &Camera) -> (Tris, bool) {
+    /// The lifts and the player's body, and how many of the indices show.
+    /// Only the body's shadow does from its own eyes, or with a wall pushing
+    /// the camera into it.
+    pub fn figure(&self, camera: &Camera) -> (Tris, u32) {
         let s = self.sim.drawn();
         let chest = s.feet + Vec3::Y * self.sim.level_player().height * 0.7;
         let hidden = !self.third_person || camera.eye.distance(chest) < 0.9;
-        (self.body.tris(&self.motion()), hidden)
+        let mut tris = Tris::default();
+        for b in self.sim.lifts() {
+            tris.add_lift(&b);
+        }
+        let lifts = tris.indices.len() as u32;
+        tris.append(self.body.tris(&self.motion()));
+        let seen = if hidden {
+            lifts
+        } else {
+            tris.indices.len() as u32
+        };
+        (tris, seen)
     }
 
     /// The name of the room the player is in, if any.

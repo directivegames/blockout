@@ -1,9 +1,12 @@
-//! Turns pieces into shapes: boxes, wedges and cylinders, each with the
-//! piece it came from and its role. The renderer, the physics, the checks,
+//! Turns pieces into shapes: boxes, wedges, cylinders and free-form solids,
+//! each with the piece it came from and its role. The renderer, the physics, the checks,
 //! the plan image and the export all read these shapes.
+
+use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 
+use crate::hull::{Cover, Hull, curve_hulls};
 use crate::level::{Dir, Level, Piece, Role, Room};
 
 /// Floor and ceiling slabs are this thick.
@@ -125,7 +128,7 @@ impl Aabb {
 }
 
 /// The form of a shape.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Shape {
     Box(Aabb),
     /// A box whose top slopes from its bottom at one end up to its full
@@ -140,6 +143,8 @@ pub enum Shape {
         radius: f32,
         h: f32,
     },
+    /// Flat faces around any corners, without dents.
+    Hull(Arc<Hull>),
 }
 
 impl Shape {
@@ -150,6 +155,7 @@ impl Shape {
                 base - Vec3::new(radius, 0.0, radius),
                 base + Vec3::new(radius, h, radius),
             ),
+            Shape::Hull(ref h) => h.bounds,
         }
     }
 
@@ -169,13 +175,27 @@ impl Shape {
             Shape::Cylinder { base, radius, h } => {
                 (Vec2::new(x - base.x, z - base.z).length() <= radius).then_some(base.y + h)
             }
+            Shape::Hull(ref h) => h.column(x, z).map(|c| c.top),
         }
+    }
+
+    /// What the shape takes up over the square around (x, z) of half-size
+    /// `half`, if it covers part of it.
+    pub fn cover(&self, x: f32, z: f32, half: f32) -> Option<Cover> {
+        if let Shape::Hull(h) = self {
+            return h.cover(x, z, half);
+        }
+        self.top_over(x, z, half).map(|top| Cover {
+            bottom: self.bounds().min.y,
+            top,
+            slope: self.slope(),
+        })
     }
 
     /// The top's height anywhere over the square around (x, z) of half-size
     /// `half`, if the shape covers part of it: the highest point of the
     /// shape's top inside the square.
-    pub fn top_over(&self, x: f32, z: f32, half: f32) -> Option<f32> {
+    fn top_over(&self, x: f32, z: f32, half: f32) -> Option<f32> {
         let sq = Aabb::new(
             Vec3::new(x - half, f32::MIN, z - half),
             Vec3::new(x + half, f32::MAX, z + half),
@@ -196,11 +216,12 @@ impl Shape {
                 let d = Vec2::new(dx.max(0.0), dz.max(0.0)).length();
                 (d < radius).then_some(base.y + h)
             }
+            Shape::Hull(ref h) => h.cover(x, z, half).map(|c| c.top),
         }
     }
 
-    /// The slope of the top in degrees (0 for flat tops).
-    pub fn slope(&self) -> f32 {
+    /// The slope of a wedge's top in degrees (0 for flat tops).
+    fn slope(&self) -> f32 {
         match *self {
             Shape::Wedge { b, up } => {
                 let s = b.size();
@@ -216,6 +237,9 @@ impl Shape {
         let b = self.bounds();
         if !b.contains(p) {
             return false;
+        }
+        if let Shape::Hull(h) = self {
+            return h.contains(p);
         }
         match self.top_at(p.x, p.z) {
             Some(top) => p.y <= top,
@@ -267,6 +291,7 @@ impl Shape {
                     mesh.tri([base, a1, a0]);
                 }
             }
+            Shape::Hull(ref h) => h.mesh(mesh),
         }
     }
 
@@ -323,6 +348,7 @@ impl Shape {
                 }
                 out
             }
+            Shape::Hull(ref h) => h.edges.clone(),
         }
     }
 }
@@ -392,6 +418,18 @@ impl Mesh {
         self.quad_with_normal(p, n);
     }
 
+    /// A flat polygon without dents, counter-clockwise seen from outside.
+    pub fn polygon(&mut self, corners: &[Vec3], n: Vec3) {
+        let base = self.positions.len() as u32;
+        for v in corners {
+            self.positions.push(v.to_array());
+            self.normals.push(n.to_array());
+        }
+        for i in 1..corners.len().max(1) as u32 - 1 {
+            self.indices.extend([base, base + i, base + i + 1]);
+        }
+    }
+
     pub fn quad_with_normal(&mut self, p: [Vec3; 4], n: Vec3) {
         let base = self.positions.len() as u32;
         for v in p {
@@ -413,10 +451,12 @@ pub enum Part {
     Body,
     /// Step number n of a flight of stairs.
     Step(u32),
+    /// A platform that moves; the shape is where it starts.
+    Lift,
 }
 
 /// A shape made from a piece.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Solid {
     /// Index of the piece in [`Level::pieces`].
     pub piece: usize,
@@ -434,11 +474,18 @@ pub struct Built {
 }
 
 impl Built {
-    /// The first shape a ray hits, and the distance to it.
-    pub fn ray(&self, origin: Vec3, dir: Vec3) -> Option<(usize, f32)> {
+    /// The first shape a ray hits, and the distance to it. Leaves out those
+    /// `seen` says no to.
+    pub fn ray(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        seen: impl Fn(&Solid) -> bool,
+    ) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for (i, s) in self.solids.iter().enumerate() {
-            if let Some(t) = ray_shape(&s.shape, origin, dir)
+            if seen(s)
+                && let Some(t) = ray_shape(&s.shape, origin, dir)
                 && best.is_none_or(|(_, bt)| t < bt)
             {
                 best = Some((i, t));
@@ -448,13 +495,14 @@ impl Built {
     }
 }
 
-/// Where a ray hits a shape. Boxes exactly; wedges and cylinders by
+/// Where a ray hits a shape. Boxes and free-form solids exactly; wedges and cylinders by
 /// marching inside their bounds, close enough for picking.
 pub fn ray_shape(shape: &Shape, origin: Vec3, dir: Vec3) -> Option<f32> {
     let b = shape.bounds();
     let enter = b.ray(origin, dir)?;
     match shape {
         Shape::Box(_) => Some(enter),
+        Shape::Hull(h) => h.ray(origin, dir),
         _ => {
             let exit = {
                 // Distance to leave the box: march at most its diagonal.
@@ -594,6 +642,28 @@ pub fn build(level: &Level) -> Built {
                     });
                 }
             }
+            Piece::Brush(p) => {
+                if let Some(hull) = Hull::new(&p.corners()) {
+                    solids.push(Solid {
+                        piece: i,
+                        part: Part::Body,
+                        role: p.role,
+                        shape: Shape::Hull(Arc::new(hull)),
+                    });
+                }
+            }
+            Piece::Curve(p) => solids.extend(curve_hulls(p).into_iter().map(|h| Solid {
+                piece: i,
+                part: Part::Body,
+                role: p.role,
+                shape: Shape::Hull(Arc::new(h)),
+            })),
+            Piece::Lift(p) => solids.push(Solid {
+                piece: i,
+                part: Part::Lift,
+                role: Role::Floor,
+                shape: Shape::Box(Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d)),
+            }),
             Piece::Pillar(p) => solids.push(Solid {
                 piece: i,
                 part: Part::Body,
@@ -625,6 +695,10 @@ pub fn build(level: &Level) -> Built {
             ));
         } else if let Piece::Note(n) = p {
             grow(Aabb::footprint(n.x, n.y, n.z, 0.3, 0.3, 0.3));
+        } else if matches!(p, Piece::JumpPad(_) | Piece::Teleporter(_))
+            && let Some(b) = piece_bounds(level, p)
+        {
+            grow(b);
         }
     }
     Built { solids, bounds }
@@ -698,6 +772,61 @@ pub fn opening_box(room: &Room, o: &crate::level::Opening) -> Aabb {
     )
 }
 
+/// A piece that carries the player, for drawing.
+pub struct Ride {
+    /// Where the player gets on.
+    pub from: Aabb,
+    /// The way from there to the other end.
+    pub way: Vec<Vec3>,
+    /// Where the piece's other end is, which can be dragged.
+    pub to: Vec3,
+    /// As sRGB.
+    pub color: [f32; 3],
+}
+
+/// What to draw for a jump pad, a teleporter or a lift.
+pub fn ride(level: &Level, piece: &Piece) -> Option<Ride> {
+    let from = match piece {
+        Piece::JumpPad(_) | Piece::Teleporter(_) | Piece::Lift(_) => piece_bounds(level, piece)?,
+        _ => return None,
+    };
+    let (way, to, color) = match piece {
+        Piece::JumpPad(p) => (
+            p.arc(level.player.gravity),
+            Vec3::new(p.to_x, p.to_y, p.to_z),
+            [0.10, 0.85, 0.75],
+        ),
+        Piece::Teleporter(p) => {
+            let to = Vec3::new(p.to_x, p.to_y, p.to_z);
+            (
+                vec![from.center(), to + Vec3::Y * 0.9],
+                to,
+                [0.75, 0.40, 0.95],
+            )
+        }
+        Piece::Lift(p) => {
+            let to = Vec3::new(p.to_x, p.to_y, p.to_z);
+            let top = Vec3::Y * p.h;
+            let at = Vec3::new(p.x, p.y, p.z);
+            (vec![at + top, to + top], to, [0.95, 0.75, 0.20])
+        }
+        _ => return None,
+    };
+    Some(Ride {
+        from,
+        way,
+        to,
+        color,
+    })
+}
+
+fn around(points: &[Vec3]) -> Option<Aabb> {
+    Some(Aabb {
+        min: points.iter().copied().reduce(Vec3::min)?,
+        max: points.iter().copied().reduce(Vec3::max)?,
+    })
+}
+
 /// The box a piece takes up, for selection outlines and picking. Openings
 /// give their hole; markers and notes a small box around them.
 pub fn piece_bounds(level: &Level, piece: &Piece) -> Option<Aabb> {
@@ -715,6 +844,15 @@ pub fn piece_bounds(level: &Level, piece: &Piece) -> Option<Aabb> {
         Piece::Stairs(p) => Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d),
         Piece::Pillar(p) => Aabb::footprint(p.x, p.y, p.z, p.radius * 2.0, p.h, p.radius * 2.0),
         Piece::Cut(p) => Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d),
+        Piece::Lift(p) => Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d),
+        Piece::JumpPad(p) => Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d),
+        Piece::Teleporter(p) => Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d),
+        Piece::Brush(p) => around(&p.corners())?,
+        // The points a curve is pulled toward are beyond it.
+        Piece::Curve(p) => curve_hulls(p)
+            .iter()
+            .map(|h| h.bounds)
+            .reduce(|a, b| a.union(&b))?,
         Piece::Opening(o) => opening_box(level.room(&o.room)?, o),
         Piece::Marker(m) => Aabb::footprint(m.x, m.y, m.z, 0.6, level.player.height, 0.6),
         Piece::Note(n) => Aabb::footprint(n.x, n.y, n.z, 0.4, 0.4, 0.4),

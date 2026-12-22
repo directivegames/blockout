@@ -339,6 +339,16 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
                         out.changed.push(p.name().to_string());
                     }
                 }
+                // So do the ways out of teleporters, which are places too.
+                for p in &mut level.pieces {
+                    if let Piece::Teleporter(t) = p
+                        && by != 0.0
+                        && floors.at(t.to_y) == i
+                    {
+                        t.to_y = round(t.to_y + by);
+                        out.changed.push(t.name.clone());
+                    }
+                }
                 level.floors.sort_by(|a, b| a.y.total_cmp(&b.y));
             }
         }

@@ -59,7 +59,7 @@ pub fn show(ui: &egui::Ui, area: Rect, ed: &Editor, play: &Play) {
                 Color32::from_rgb(r, g, b)
             }
         };
-        match s.shape {
+        match &s.shape {
             Shape::Box(b) | Shape::Wedge { b, .. } => {
                 let r = Rect::from_min_max(to_map(b.min.x, b.min.z), to_map(b.max.x, b.max.z));
                 painter.rect_filled(r, 0.0, color);
@@ -67,6 +67,20 @@ pub fn show(ui: &egui::Ui, area: Rect, ed: &Editor, play: &Play) {
             Shape::Cylinder { base, radius, .. } => {
                 painter.circle_filled(to_map(base.x, base.z), radius * scale, color);
             }
+            Shape::Hull(h) => {
+                let points = h.outline.iter().map(|p| to_map(p.x, p.y)).collect();
+                painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+            }
+        }
+    }
+
+    for p in &ed.level.pieces {
+        if ed.floors.of_piece(&ed.level, p) == floor
+            && let Some(ride) = blockout_core::geom::ride(&ed.level, p)
+        {
+            let b = &ride.from;
+            let r = Rect::from_min_max(to_map(b.min.x, b.min.z), to_map(b.max.x, b.max.z));
+            painter.rect_filled(r, 1.0, style::rgb(ride.color));
         }
     }
 

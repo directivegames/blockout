@@ -10,12 +10,13 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
   - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
   - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
   - `floor.rs`: the floors (storeys) of a level, and which one a piece is on.
-  - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out.
+  - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out. `hull.rs`: free-form solids and curved sheets.
+  - `quake.rs`: levels of Quake III Arena turned into ours. `quake/bsp.rs`, `quake/map.rs` and `quake/zip.rs` read the files.
   - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
   - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
 - `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one. `shader.wgsl` is the plain look, `pbr.wgsl` the realistic light of play mode. `mannequin.rs`: the player's body and its movement, made in code.
 - `crates/blockout-sim`: player movement with Rapier (`Sim`), and the headless player that runs a route (`play_route`).
-- `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
+- `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`, `import.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
 - `crates/blockout`: the app.
   - `editor.rs`: the open level, selection, undo, saving, reloading when the file changes on disk. The checks run only when asked (`build_checks`, the Build button), on their own thread; `checks_old` says the level changed since. `finish_checks` runs them and waits, in tests.
   - `ui.rs`: the panels and keys. `tree.rs`: the floors and pieces at the left. `icons.rs`: their icons. `menu_keys.rs`: the menus by keyboard. `plan_view.rs`: the top view and its tools. `side_view.rs`: the floors from the side. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode. `minimap.rs`: its map. `perf.rs`: the FPS counter.
@@ -65,6 +66,7 @@ cargo run -p blockout -- examples/demo.blockout.json --screenshot target/shot.pn
 - Tests live next to the code in `#[cfg(test)] mod tests`.
 - Tests that need a GPU skip themselves when none opens. The app's tests take turns on the GPU (`GPU_TURN`): some drivers crash when devices open at the same time.
 - Tests that touch files make a `tempfile` folder.
+- Never add levels or other files of Quake III Arena, or levels converted from it. The importer's tests make their own files.
 - Name tests as sentences: `dragging_a_piece_moves_it_on_the_grid_as_one_undo_step`.
 
 ## Writing style

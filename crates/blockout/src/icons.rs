@@ -18,6 +18,12 @@ pub enum Icon {
     Ramp,
     Stairs,
     Pillar,
+    /// Filled with the colour of its role.
+    Brush(Role),
+    Curve,
+    Lift,
+    JumpPad,
+    Teleporter,
     Door,
     Window,
     Hole,
@@ -33,6 +39,11 @@ impl Icon {
             Piece::Ramp(_) => Icon::Ramp,
             Piece::Stairs(_) => Icon::Stairs,
             Piece::Pillar(_) => Icon::Pillar,
+            Piece::Brush(b) => Icon::Brush(b.role),
+            Piece::Curve(_) => Icon::Curve,
+            Piece::Lift(_) => Icon::Lift,
+            Piece::JumpPad(_) => Icon::JumpPad,
+            Piece::Teleporter(_) => Icon::Teleporter,
             // As in the plan view: too high to step over is a window.
             Piece::Opening(o) if o.sill > level.player.step => Icon::Window,
             Piece::Opening(_) => Icon::Door,
@@ -119,6 +130,51 @@ pub fn paint(painter: &Painter, r: Rect, icon: Icon, look: &Look) {
             line(&[(0.32, 0.06), (0.32, 0.94)], ink);
             line(&[(0.68, 0.06), (0.68, 0.94)], ink);
         }
+        Icon::Brush(role) => {
+            let [cr, cg, cb] = role.color().map(|v| (v * 255.0) as u8);
+            let hull = [(0.3, 0.05), (0.97, 0.3), (0.8, 0.95), (0.05, 0.7)];
+            solid(&hull, Color32::from_rgb(cr, cg, cb), ink);
+        }
+        // An arch.
+        Icon::Curve => {
+            let arch: Vec<(f32, f32)> = (0..=10)
+                .map(|i| {
+                    let a = i as f32 / 10.0 * std::f32::consts::PI;
+                    (0.5 - a.cos() * 0.43, 0.85 - a.sin() * 0.7)
+                })
+                .collect();
+            line(&arch, Stroke::new(width * 1.8, ink.color));
+        }
+        // A platform with arrows up and down.
+        Icon::Lift => {
+            line(
+                &[(0.05, 0.5), (0.95, 0.5)],
+                Stroke::new(width * 1.8, ink.color),
+            );
+            line(&[(0.3, 0.25), (0.5, 0.05), (0.7, 0.25)], ink);
+            line(&[(0.3, 0.75), (0.5, 0.95), (0.7, 0.75)], ink);
+        }
+        // Up from a plate.
+        Icon::JumpPad => {
+            line(
+                &[(0.05, 0.93), (0.95, 0.93)],
+                Stroke::new(width * 1.8, ink.color),
+            );
+            line(&[(0.5, 0.75), (0.5, 0.1)], ink);
+            line(&[(0.22, 0.38), (0.5, 0.08), (0.78, 0.38)], ink);
+        }
+        // Two gates.
+        Icon::Teleporter => {
+            for x in [0.25, 0.75] {
+                let ring: Vec<(f32, f32)> = (0..12)
+                    .map(|i| {
+                        let a = i as f32 / 12.0 * std::f32::consts::TAU;
+                        (x + a.cos() * 0.2, 0.5 + a.sin() * 0.45)
+                    })
+                    .collect();
+                closed(&ring, ink);
+            }
+        }
         Icon::Door => {
             closed(&[(0.2, 0.05), (0.8, 0.05), (0.8, 0.95), (0.2, 0.95)], ink);
             painter.circle_filled(at(0.62, 0.52), width, ink.color);
@@ -166,6 +222,11 @@ fn marker(painter: &Painter, r: Rect, kind: MarkerType, look: &Look, width: f32)
     match kind {
         // "Play".
         MarkerType::Start => fill(&[(0.15, 0.05), (0.95, 0.5), (0.15, 0.95)]),
+        // The same, hollow.
+        MarkerType::Spawn => {
+            let points = [(0.18, 0.1), (0.9, 0.5), (0.18, 0.9)].map(|p| at(p.0, p.1));
+            painter.add(Shape::closed_line(points.to_vec(), ink));
+        }
         MarkerType::Goal => star(painter, r, color),
         // A flag.
         MarkerType::Checkpoint => {

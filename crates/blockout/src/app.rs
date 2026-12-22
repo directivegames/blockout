@@ -7,6 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
+use blockout_core::quake;
 use blockout_core::settings::Settings;
 use blockout_render::gpu::{self, Gpu};
 use dg_ui::egui_update::UpdateStatus;
@@ -79,6 +80,9 @@ fn icon() -> Option<winit::window::Icon> {
 impl App {
     fn create(&mut self, event_loop: &ActiveEventLoop) -> Result<State, String> {
         let ed = match &self.open {
+            // Quake files open once there is a window, which may have to ask
+            // for the level.
+            Some(path) if quake::reads(path) => Editor::new(Editor::starter(), None),
             Some(path) if path.exists() => Editor::open(path).map_err(|e| format!("{e:#}"))?,
             Some(path) => {
                 // A new file at that path.
@@ -122,6 +126,9 @@ impl App {
         let updates = UpdateStatus::new(&crate::SPEC, "Blockout", &frame.ctx);
         frame.s.updates = Some(updates);
         frame.s.keep_settings(Settings::default_file());
+        if let Some(path) = self.open.as_ref().filter(|p| quake::reads(p)) {
+            frame.open_path(path.clone());
+        }
         let egui_state = egui_winit::State::new(
             frame.ctx.clone(),
             egui::ViewportId::ROOT,
@@ -318,7 +325,13 @@ impl State {
                 let dialog = level_dialog().set_title("Open a level");
                 self.show_dialog(Goal::Open, dialog);
             }
-            Then::OpenPath(path) => open_path(&mut self.frame, path),
+            Then::Import => {
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Import a level of Quake III Arena")
+                    .add_filter("Quake III Arena level", &["pk3", "bsp", "map"]);
+                self.show_dialog(Goal::Open, dialog);
+            }
+            Then::OpenPath(path) => self.frame.open_path(path),
             Then::Update => self.update(event_loop),
         }
     }
@@ -341,6 +354,7 @@ impl State {
             Action::Quit => self.close_level(Then::Quit, event_loop),
             Action::New => self.close_level(Then::New, event_loop),
             Action::Open => self.close_level(Then::Open, event_loop),
+            Action::Import => self.close_level(Then::Import, event_loop),
             Action::RestartToUpdate => self.close_level(Then::Update, event_loop),
             Action::Save => self.save(None, event_loop),
             Action::SaveAs => self.save_as(None),
@@ -363,7 +377,8 @@ impl State {
                 }
             }
             // The frame does these itself.
-            Action::PlayFromStart | Action::PlayFromCamera | Action::StopPlay => {}
+            Action::PlayFromStart | Action::PlayFromCamera | Action::StopPlay | Action::Pick(_) => {
+            }
         }
     }
 
@@ -428,7 +443,7 @@ impl State {
         };
         let mut path = file.path().to_path_buf();
         match goal {
-            Goal::Open => open_path(&mut self.frame, path),
+            Goal::Open => self.frame.open_path(path),
             Goal::SaveAs(then) => {
                 if !path.to_string_lossy().ends_with(blockout_core::EXTENSION) {
                     path.set_extension(blockout_core::EXTENSION);
@@ -469,20 +484,6 @@ fn reopen(path: Option<&Path>) -> (dg_update::Setup, Vec<OsString>) {
         args.push(path.into_os_string());
     }
     (setup, args)
-}
-
-fn open_path(frame: &mut Frame, path: PathBuf) {
-    match Editor::open(&path) {
-        Ok(ed) => {
-            frame.stop_play();
-            frame.s.ed = ed;
-            frame.s.ed.say(format!("Opened {}", path.display()));
-        }
-        Err(e) => frame
-            .s
-            .ed
-            .say(format!("Could not open {}: {e:#}", path.display())),
-    }
 }
 
 fn level_dialog() -> rfd::AsyncFileDialog {

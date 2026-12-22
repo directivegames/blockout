@@ -161,6 +161,7 @@ impl Server {
                 r.floor = args["floor"].as_str().map(String::from);
                 r.labels = args["labels"].as_bool().unwrap_or(true);
                 r.checks = args["checks"].as_bool().unwrap_or(true);
+                r.blockers = args["blockers"].as_bool().unwrap_or(true);
                 if let Some(h) = args["highlight"].as_array() {
                     r.highlight = h
                         .iter()
@@ -195,9 +196,26 @@ impl Server {
                     )}),
                 ])
             }
+            "blockout_import" => {
+                let path = |k: &str| {
+                    let v = args[k].as_str().map(PathBuf::from);
+                    v.with_context(|| format!("missing {k:?}"))
+                };
+                let (lines, _) = crate::import::import(
+                    &path("from")?,
+                    args["level"].as_str(),
+                    &path("out")?,
+                    args["force"].as_bool().unwrap_or(false),
+                )?;
+                Ok(text(lines.join("\n")))
+            }
             "blockout_play" => {
                 let f = file()?;
                 let level = Level::load(&f)?;
+                if let Some(to) = args["to"].as_str() {
+                    let run = !args["walk"].as_bool().unwrap_or(false);
+                    return Ok(text(crate::play::play_to(&level, to, run)?.0));
+                }
                 let route = match &args["route"] {
                     Value::Null => None,
                     v => Some(
@@ -236,7 +254,8 @@ fn image(png: &[u8]) -> Value {
 
 const INSTRUCTIONS: &str = "Blockout builds game levels from simple shapes. A level is a \
 .blockout.json file: player sizes and a list of pieces (room, block, ramp, stairs, pillar, \
-opening, cut, marker, note). Axes: x east, y up, z south, metres; pieces are placed by the \
+opening, cut, brush, curve, lift, jump_pad, teleporter, marker, note). A brush is a solid \
+without dents, given by its corners; it and a curve make shapes a block cannot. Axes: x east, y up, z south, metres; pieces are placed by the \
 centre of their footprint (x, z) and the height of their bottom (y). Rooms get a floor and four \
 walls; rooms that touch share a wall; an opening (door or window) on a room's side cuts it. \
 A level can have floors (storeys): a piece is on the highest floor not above it. Upper rooms \
@@ -265,15 +284,18 @@ object with \"op\": \
 {\"op\":\"add_floor\",\"name\":\"Upper\",\"y\":3.7} (both optional), \
 {\"op\":\"set_floor\",\"name\":\"Upper\",\"to\":\"Attic\",\"y\":4} (its pieces move with it), \
 {\"op\":\"remove_floor\",\"name\":\"Upper\"} (its pieces stay). \
-Roles: solid, floor, wall, cover, climb, danger, blocker, deco. Sides and up: north (-z), south (+z), east (+x), west (-x). \
-Marker types: start, goal, checkpoint, enemy, pickup, camera. Call blockout_schema for every field.";
+{\"op\":\"add\",\"piece\":{\"kind\":\"jump_pad\",\"x\":0,\"z\":6,\"to_x\":0,\"to_y\":6,\"to_z\":0}} (to is the top of the throw), \
+{\"op\":\"add\",\"piece\":{\"kind\":\"teleporter\",\"x\":4,\"z\":0,\"to_x\":-20,\"to_y\":0,\"to_z\":8,\"facing\":90}}, \
+{\"op\":\"add\",\"piece\":{\"kind\":\"lift\",\"x\":9,\"y\":0,\"z\":0,\"to_x\":9,\"to_y\":4,\"to_z\":0,\"seconds\":2}}. \
+Roles: solid, floor, wall, cover, climb, danger, water, blocker, deco. Sides and up: north (-z), south (+z), east (+x), west (-x). \
+Marker types: start, spawn, goal, checkpoint, enemy, pickup, camera. Call blockout_schema for every field.";
     json!([
         {
             "name": "blockout_new",
             "description": "Make a new, empty level file.",
             "inputSchema": { "type": "object", "properties": {
                 "file": file_prop(),
-                "preset": { "type": "string", "enum": ["fps", "third_person", "platformer"], "description": "Player sizes. Default fps." },
+                "preset": { "type": "string", "enum": ["fps", "third_person", "platformer", "arena"], "description": "Player sizes. Default fps." },
                 "name": { "type": "string", "description": "Level title." },
                 "force": { "type": "boolean", "description": "Replace an existing file." }
             }, "required": ["file"] }
@@ -308,6 +330,7 @@ Marker types: start, goal, checkpoint, enemy, pickup, camera. Call blockout_sche
                 "cut": { "type": "number", "description": "Plan view: only shapes whose bottom is below this height." },
                 "labels": { "type": "boolean", "description": "Write piece names (default true)." },
                 "checks": { "type": "boolean", "description": "Draw the check results (default true)." },
+                "blockers": { "type": "boolean", "description": "Draw blockers, the walls the player does not see (default true). Levels from Quake III Arena have many." },
                 "highlight": { "type": "array", "items": { "type": "string" }, "description": "Pieces to outline." },
                 "out": { "type": "string", "description": "Also save the PNG here." }
             }, "required": ["file"] }
@@ -326,8 +349,19 @@ Marker types: start, goal, checkpoint, enemy, pickup, camera. Call blockout_sche
             "inputSchema": { "type": "object", "properties": {
                 "file": file_prop(),
                 "route": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Points [x, y, z] to go through. Default: the route from the checks." },
+                "to": { "type": "string", "description": "Instead of the route: marker names with commas between them, or all. One run from the start to each; says which were reached." },
                 "walk": { "type": "boolean", "description": "Walk instead of run." }
             }, "required": ["file"] }
+        },
+        {
+            "name": "blockout_import",
+            "description": "Turn a level of Quake III Arena (.bsp, .map, or a .pk3 or folder with several) into a level file, or into one file each.",
+            "inputSchema": { "type": "object", "properties": {
+                "from": { "type": "string", "description": "The .bsp, .map or .pk3 file, or a folder with .pk3 files." },
+                "level": { "type": "string", "description": "Only this level, by name." },
+                "out": { "type": "string", "description": "The .blockout.json file to write, or a folder for several levels." },
+                "force": { "type": "boolean", "description": "Replace existing files." }
+            }, "required": ["from", "out"] }
         },
         {
             "name": "blockout_export",

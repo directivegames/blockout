@@ -26,7 +26,7 @@ To build it yourself, see [docs/development.md](docs/development.md).
 ## How it works
 
 1. **Rooms first.** Draw rooms from above. A room comes with its floor and walls; rooms that touch share one wall. Cut doors and windows into walls.
-2. **Then the pieces inside.** Blocks, ramps, stairs, pillars, holes in floors, each with a role: floor, wall, cover, climbable, danger, blocker or decoration.
+2. **Then the pieces inside.** Blocks, ramps, stairs, pillars, holes in floors, each with a role: floor, wall, cover, climbable, danger, water, blocker or decoration. For shapes these cannot make, there are free-form solids and arches. Lifts, jump pads and teleporters carry the player.
 3. **Mark the points that matter.** Where the player starts, the goal, checkpoints, enemy and pickup spots, camera spots.
 4. **Check.** Press Build (Ctrl+B) and Blockout works out where the player can stand, walk, step up, drop and jump to, using the player's real size, speed and jump. It flags places the player cannot reach, doors too narrow or too low, ceilings too low, slopes too steep, gaps too wide to jump, and pieces floating in the air. It draws the route from the start to the goal.
 5. **Play.** Press P and walk the level as the player, with real movement physics. Your path is drawn on the map afterwards. Press N while playing to leave a note where you stand.
@@ -55,6 +55,7 @@ The window shows the level in 3D and from above, side by side. The tree on the l
 | In the tree: right-click, Delete | the menu; delete a piece or a floor |
 | Pick a tool on the toolbar, then drag from above | draw a room, block, ramp, stairs or hole |
 | Door tool, then click a wall from above | cut a door |
+| From above: drag the round handle of a jump pad, teleporter or lift | set where it takes the player |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+D, Delete | duplicate, delete |
 | 1, 2, 3 | both views, 3D only, top only |
@@ -96,6 +97,28 @@ The tree holds the level's floors, the highest first, with their pieces under th
 
 "Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
 
+### Shapes, lifts, jump pads and teleporters
+
+- **Brush** makes a solid you shape yourself: drag its corners from above. It can have slanted sides, but no dents; use two for an L.
+- **Arch** makes a curved sheet, for arches, pipes and bent walls. Its points are in the level file.
+- **Lift** goes to and fro between two places, and carries who stands on it.
+- **Jump pad** throws the player. The round handle is the top of the throw; the plan shows the way there.
+- **Teleporter** puts the player somewhere else, facing the way you choose.
+- **Water** is a role for a block or a brush: the player swims in it (Space goes up).
+- **Spawn** marks places where players appear in a game with many. Playing starts at the start marker, and goes on at the next spawn when you die.
+
+The checks know all of these: the route may take a lift, and a jump pad that throws the player where there is nothing to land on is a problem.
+
+### Levels of Quake III Arena
+
+File > Import Quake III level… turns a level of that game into a Blockout level, to walk through it, measure it and learn from it. It reads finished levels (`.bsp`), the level editor's files (`.map`), and the game's `.pk3` files, which hold many levels: pick one from the list. You can also drop such a file on the window. Blockout has none of the game's levels in it: you need your own copy of the game, where they are in `baseq3/pak0.pk3`.
+
+You get the solid shapes, curves, water, lava, jump pads, teleporters, lifts, the places where players appear, and the items by name, with a player as big and as fast as the game's (the "Arena shooter" preset). Pictures on the walls, lights, sounds and 3D models are left out, doors are left open, turning parts stand still, and swinging parts are gone.
+
+These levels have many invisible walls, which smooth the way for the player. Blockout keeps them as blockers and hides them at first: View > Hide blockers shows them. The checks and the computer player find their way to nearly all items and spawns, but not to all: some need a trick, such as boarding a platform as it sweeps past.
+
+The levels belong to their makers. Keep converted ones to yourself unless their licence lets you share them.
+
 When another program changes the open file (the command line, an AI agent, a text editor), the window reloads it. Ctrl+Z takes the reload back.
 
 ## The command line
@@ -104,13 +127,15 @@ When another program changes the open file (the command line, an AI agent, a tex
 
 | Command | What it does |
 | --- | --- |
-| `new <file> [--preset fps\|third_person\|platformer]` | start a level |
+| `new <file> [--preset fps\|third_person\|platformer\|arena]` | start a level |
 | `edit <file> [commands.json \| --cmd '<json>'] [--dry-run]` | change it (see `schema` for the commands) and say what the checks think of the change |
 | `describe <file>` | the level in words: rooms, doors, what is where |
 | `check <file> [--json]` | the problems, numbered, and the route; fails (exit code 1) on errors |
 | `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>] [--floor <name>]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it |
 | `diff <old> <new> --out d.png` | what changed, drawn on the map |
 | `play <file> [--route r.json] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish |
+| `play <file> --to <marker,marker\|all>` | one run from the start to each of these markers; fails if one is not reached |
+| `import <file \| folder> --out <file \| folder> [--map <name>] [--force]` | turn levels of Quake III Arena into level files: one, or all in a `.pk3` or a folder |
 | `export <file> --out level.glb` | glTF for game engines |
 | `schema` | the file format and the edit commands, as JSON Schema |
 | `mcp` | serve all of the above to AI agents (see below) |

@@ -265,6 +265,7 @@ dependencies = [
  "dirs",
  "epaint_default_fonts",
  "glam 0.34.4",
+ "miniz_oxide 0.9.1",
  "schemars",
  "serde",
  "serde_json",

@@ -63,6 +63,33 @@ pub fn export_glb(level: &Level) -> Result<Vec<u8>> {
                 }));
                 continue;
             }
+            Piece::JumpPad(p) => {
+                extras["size"] = json!([p.w, p.h, p.d]);
+                extras["to"] = json!([p.to_x, p.to_y, p.to_z]);
+                extras["velocity"] = json!(p.launch(level.player.gravity).0.to_array());
+                nodes.push(json!({
+                    "name": p.name,
+                    "translation": [p.x, p.y, p.z],
+                    "extras": extras,
+                }));
+                continue;
+            }
+            Piece::Teleporter(p) => {
+                extras["size"] = json!([p.w, p.h, p.d]);
+                extras["to"] = json!([p.to_x, p.to_y, p.to_z]);
+                extras["facing"] = json!(p.facing);
+                nodes.push(json!({
+                    "name": p.name,
+                    "translation": [p.x, p.y, p.z],
+                    "extras": extras,
+                }));
+                continue;
+            }
+            Piece::Lift(p) => {
+                extras["to"] = json!([p.to_x, p.to_y, p.to_z]);
+                extras["seconds"] = json!(p.seconds);
+                extras["wait"] = json!(p.wait);
+            }
             _ => {}
         }
         if solids.is_empty() {
@@ -81,11 +108,7 @@ pub fn export_glb(level: &Level) -> Result<Vec<u8>> {
             }
             let material = *material_of_role.entry(role).or_insert_with(|| {
                 let c = role.color().map(srgb_to_linear);
-                let alpha = if role == crate::level::Role::Blocker {
-                    0.35
-                } else {
-                    1.0
-                };
+                let alpha = if role.see_through() { 0.35 } else { 1.0 };
                 let mut m = json!({
                     "name": role.name(),
                     "pbrMetallicRoughness": {

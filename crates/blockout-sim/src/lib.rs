@@ -10,7 +10,8 @@ mod bot;
 
 pub use bot::{BotOptions, BotResult, play_route};
 
-use blockout_core::geom::Shape;
+use blockout_core::geom::{Aabb, Part, Shape};
+use blockout_core::level::{JumpPad, Lift, Piece, Teleporter};
 use blockout_core::{Level, Player, Role, build};
 use glam::Vec3;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
@@ -58,6 +59,10 @@ pub struct PlayerState {
     pub in_danger: bool,
     /// More than 20 m below the level's lowest point.
     pub fell: bool,
+    /// Chest deep in water: swimming.
+    pub in_water: bool,
+    /// Thrown by a jump pad, and not on the ground since.
+    pub thrown: bool,
 }
 
 impl PlayerState {
@@ -91,6 +96,33 @@ pub struct Sim {
     /// controller moves less than asked); [`PlayerState::velocity`] is what
     /// was achieved.
     momentum: Vec3,
+    /// Seconds simulated, which the lifts go by.
+    clock: f32,
+    lifts: Vec<Mover>,
+    pads: Vec<(usize, Aabb, JumpPad)>,
+    teleporters: Vec<(usize, Aabb, Teleporter)>,
+    water: Vec<Shape>,
+    /// The way a teleporter turned the player, until someone asks.
+    turned: Option<f32>,
+    /// The piece the player last rode, and how many rides there were.
+    last_ride: Option<(usize, u32)>,
+    /// The jump pad that threw the player, while still touching it.
+    on_pad: Option<usize>,
+}
+
+/// A lift and its collider.
+struct Mover {
+    lift: Lift,
+    collider: ColliderHandle,
+    /// Its box where it starts, and how far it is from there now.
+    start: Aabb,
+    moved: Vec3,
+}
+
+impl Mover {
+    fn now(&self) -> Aabb {
+        Aabb::new(self.start.min + self.moved, self.start.max + self.moved)
+    }
 }
 
 fn to_r(v: Vec3) -> Vector {
@@ -115,7 +147,12 @@ impl Sim {
     pub fn new(level: &Level) -> Sim {
         let built = build(level);
         let mut colliders = ColliderSet::new();
+        let mut lifts = Vec::new();
+        let mut water = Vec::new();
         for solid in &built.solids {
+            if solid.role == Role::Water {
+                water.push(solid.shape.clone());
+            }
             if !solid.role.collides() {
                 continue;
             }
@@ -124,7 +161,7 @@ impl Sim {
             } else {
                 0
             };
-            let builder = match solid.shape {
+            let builder = match &solid.shape {
                 Shape::Box(b) => {
                     let half = b.size() / 2.0;
                     Some(
@@ -143,12 +180,26 @@ impl Sim {
                     ColliderBuilder::convex_hull(&points)
                 }
                 Shape::Cylinder { base, radius, h } => Some(
-                    ColliderBuilder::cylinder(h / 2.0, radius)
-                        .translation(to_r(base + Vec3::Y * (h / 2.0))),
+                    ColliderBuilder::cylinder(h / 2.0, *radius)
+                        .translation(to_r(*base + Vec3::Y * (h / 2.0))),
                 ),
+                Shape::Hull(h) => {
+                    let points: Vec<Vector> = h.corners.iter().map(|p| to_r(*p)).collect();
+                    ColliderBuilder::convex_hull(&points)
+                }
             };
             if let Some(builder) = builder {
-                colliders.insert(builder.user_data(data).build());
+                let collider = colliders.insert(builder.user_data(data).build());
+                if solid.part == Part::Lift
+                    && let Piece::Lift(lift) = &level.pieces[solid.piece]
+                {
+                    lifts.push(Mover {
+                        lift: lift.clone(),
+                        collider,
+                        start: solid.shape.bounds(),
+                        moved: Vec3::ZERO,
+                    });
+                }
             }
         }
         let bodies = RigidBodySet::new();
@@ -178,6 +229,20 @@ impl Sim {
             ..KinematicCharacterController::default()
         };
         let lowest = built.bounds.map_or(0.0, |b| b.min.y);
+        let (mut pads, mut teleporters) = (Vec::new(), Vec::new());
+        for (i, piece) in level.pieces.iter().enumerate() {
+            match piece {
+                Piece::JumpPad(p) => {
+                    let b = Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d);
+                    pads.push((i, b, p.clone()));
+                }
+                Piece::Teleporter(p) => {
+                    let b = Aabb::footprint(p.x, p.y, p.z, p.w, p.h, p.d);
+                    teleporters.push((i, b, p.clone()));
+                }
+                _ => {}
+            }
+        }
         Sim {
             player,
             bodies,
@@ -189,7 +254,25 @@ impl Sim {
             accumulator: 0.0,
             lowest,
             momentum: Vec3::ZERO,
+            clock: 0.0,
+            lifts,
+            pads,
+            teleporters,
+            water,
+            turned: None,
+            last_ride: None,
+            on_pad: None,
         }
+    }
+
+    /// The boxes of the lifts where they are now.
+    pub fn lifts(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.lifts.iter().map(Mover::now)
+    }
+
+    /// The facing a teleporter gave the player since the last call.
+    pub fn take_turn(&mut self) -> Option<f32> {
+        self.turned.take()
     }
 
     /// The player sizes the simulation uses.
@@ -245,6 +328,44 @@ impl Sim {
             .map(|(_, toi)| (toi, origin + dir * toi))
     }
 
+    /// Standing there, the player would touch danger.
+    pub fn danger_at(&self, feet: Vec3) -> bool {
+        let height = self.height(self.state.crouched);
+        self.overlaps(feet, height, 0.05, |co| co.user_data == DANGER)
+    }
+
+    /// Without steering, a thrown player's feet get into `goal`, or the
+    /// player into another jump pad, before there is anything to land on.
+    fn flies_into(&self, goal: Option<Aabb>) -> bool {
+        const DT: f32 = 0.05;
+        let (mut at, mut v) = (self.state.feet, self.state.velocity);
+        let r = Vec3::new(self.player.radius, 0.0, self.player.radius);
+        let touches = |at: Vec3, b: &Aabb| {
+            at.cmpgt(b.min - r - Vec3::Y * self.player.height).all() && at.cmplt(b.max + r).all()
+        };
+        let from = self.last_ride.map(|(piece, _)| piece);
+        for _ in 0..120 {
+            v.y -= self.player.gravity * DT;
+            let next = at + v * DT;
+            let way = next - at;
+            if self
+                .raycast(at + Vec3::Y * self.player.height * 0.5, way, way.length())
+                .is_some()
+            {
+                return false;
+            }
+            at = next;
+            // Falling back on the one it comes from leads nowhere.
+            let pad = |(i, b, _): &(usize, Aabb, JumpPad)| {
+                Some(*i) != from && touches(at, b) && !touches(self.state.feet, b)
+            };
+            if goal.is_some_and(|b| at.clamp(b.min, b.max) == at) || self.pads.iter().any(pad) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn queries(&self) -> QueryPipeline<'_> {
         self.broad.as_query_pipeline(
             &DefaultQueryDispatcher,
@@ -287,7 +408,139 @@ impl Sim {
             .any(|(_, co)| pick(co))
     }
 
+    /// The player's body, as a box, touches `b`.
+    fn touches(&self, b: &Aabb) -> bool {
+        let r = self.player.radius;
+        let feet = self.state.feet;
+        let height = self.height(self.state.crouched);
+        feet.x + r > b.min.x
+            && feet.x - r < b.max.x
+            && feet.z + r > b.min.z
+            && feet.z - r < b.max.z
+            && feet.y < b.max.y
+            && feet.y + height > b.min.y
+    }
+
+    fn rode(&mut self, piece: usize) {
+        let n = self.last_ride.map_or(0, |(_, n)| n);
+        self.last_ride = Some((piece, n + 1));
+    }
+
+    /// The lift the player stands on.
+    fn lift_under(&self) -> Option<usize> {
+        let s = &self.state;
+        let r = self.player.radius * 0.5;
+        self.lifts.iter().position(|l| {
+            let b = l.now();
+            (s.feet.y - b.max.y).abs() < 0.12
+                && s.velocity.y <= 0.0
+                && s.feet.x > b.min.x - r
+                && s.feet.x < b.max.x + r
+                && s.feet.z > b.min.z - r
+                && s.feet.z < b.max.z + r
+        })
+    }
+
+    /// Moves the lifts on by a tick, with the player if they stand on one.
+    fn move_lifts(&mut self, carry: bool) {
+        self.clock += STEP;
+        if self.lifts.is_empty() {
+            return;
+        }
+        let under = self.lift_under().filter(|_| carry);
+        let mut handles = Vec::new();
+        for (i, l) in self.lifts.iter_mut().enumerate() {
+            let to = l.lift.moved(self.clock);
+            let by = to - l.moved;
+            if by == Vec3::ZERO {
+                continue;
+            }
+            l.moved = to;
+            if let Some(c) = self.colliders.get_mut(l.collider) {
+                c.set_translation(to_r(l.start.center() + to));
+            }
+            handles.push(l.collider);
+            if under == Some(i) {
+                self.state.feet += by;
+            }
+        }
+        if handles.is_empty() {
+            return;
+        }
+        self.broad.update(
+            &IntegrationParameters::default(),
+            &self.colliders,
+            &self.bodies,
+            &handles,
+            &[],
+            &mut Vec::new(),
+        );
+        // One that comes up under a jumping player takes them along.
+        if carry && under.is_none() {
+            let feet = self.state.feet;
+            let lift = self
+                .lifts
+                .iter()
+                .map(Mover::now)
+                .find(|b| self.touches(b) && feet.y > b.max.y - self.player.step);
+            if let Some(b) = lift {
+                self.state.feet.y = b.max.y + 0.02;
+            }
+        }
+    }
+
+    /// Jump pads and teleporters the player touches. A pad throws once, and
+    /// again when that did not get the player away. True when one did now.
+    fn carry(&mut self) -> bool {
+        let pad = self.pads.iter().find(|(_, b, _)| self.touches(b));
+        self.on_pad = self.on_pad.filter(|i| pad.is_some_and(|p| p.0 == *i));
+        let again = !self.state.thrown || self.state.velocity.y <= 0.0;
+        let pad = pad.filter(|(i, ..)| again || self.on_pad != Some(*i));
+        let threw = pad.is_some();
+        if let Some((i, _, pad)) = pad {
+            // To the top of its arc, wherever the player steps on it.
+            let feet = self.state.feet;
+            let here = JumpPad {
+                x: feet.x,
+                y: feet.y,
+                z: feet.z,
+                ..pad.clone()
+            };
+            let (v, _) = here.launch(self.player.gravity);
+            let i = *i;
+            if self.on_pad != Some(i) {
+                self.rode(i);
+            }
+            self.on_pad = Some(i);
+            self.state.velocity = v;
+            self.momentum = Vec3::new(v.x, 0.0, v.z);
+            self.state.grounded = false;
+            self.state.thrown = true;
+        }
+        let gate = self.teleporters.iter().find(|(_, b, _)| self.touches(b));
+        if let Some((i, _, t)) = gate {
+            let to = Vec3::new(t.to_x, t.to_y + 0.05, t.to_z);
+            let yaw = t.facing.to_radians();
+            let i = *i;
+            self.rode(i);
+            self.state.feet = to;
+            // Not drawn on the way there.
+            self.before = to;
+            self.momentum = forward_dir(yaw) * self.player.run;
+            self.state.velocity = self.momentum;
+            self.state.grounded = false;
+            self.state.thrown = false;
+            self.turned = Some(yaw);
+        }
+        threw
+    }
+
     fn tick(&mut self, input: &MoveInput) {
+        self.move_lifts(!input.fly);
+        let mut fresh_throw = false;
+        if !input.fly {
+            fresh_throw = self.carry() && self.state.thrown;
+        }
         let p = self.player;
         let dt = STEP;
         let mut s = self.state;
@@ -311,6 +564,8 @@ impl Sim {
             s.crouched = false;
             s.in_danger = false;
             s.fell = false;
+            s.in_water = false;
+            s.thrown = false;
             self.state = s;
             return;
         }
@@ -335,6 +590,9 @@ impl Sim {
         } else {
             p.walk
         };
+        let chest = s.feet + Vec3::Y * (self.height(s.crouched) * 0.6);
+        s.in_water = self.water.iter().any(|w| w.contains(chest));
+        let speed = if s.in_water { speed * 0.6 } else { speed };
         let target = wish * speed;
         // Full speed in about a tenth of a second on the ground; much less
         // control in the air.
@@ -345,13 +603,29 @@ impl Sim {
         let horiz = self.momentum;
         let diff = target - horiz;
         let change = accel * dt;
-        let horiz = if diff.length() <= change {
+        let horiz = if s.thrown {
+            // Nothing slows the player down in a throw. Steering only adds
+            // speed, up to running speed in that direction.
+            let missing = speed - horiz.dot(wish);
+            horiz + wish * missing.clamp(0.0, speed * dt)
+        } else if diff.length() <= change {
             target
         } else {
             horiz + diff.normalize() * change
         };
         let mut vy = s.velocity.y;
-        if s.grounded && input.jump && !s.crouched {
+        if fresh_throw {
+            s.grounded = false;
+        } else if s.in_water && (input.jump || !s.grounded) {
+            // Swim up, dive, or sink slowly.
+            let to = match (input.jump, input.crouch) {
+                (true, _) => p.walk * 0.8,
+                (_, true) => -p.walk * 0.8,
+                _ => -0.8,
+            };
+            vy += (to - vy).clamp(-p.gravity * dt, p.gravity * dt);
+            s.grounded = false;
+        } else if s.grounded && input.jump && !s.crouched {
             vy = p.jump_speed();
             s.grounded = false;
         } else if s.grounded {
@@ -385,16 +659,22 @@ impl Sim {
         }
         if s.grounded {
             vy = 0.0;
+            s.thrown = false;
         }
         // In the air, hitting something takes the speed away.
         let got = Vec3::new(applied.x, 0.0, applied.z) / dt;
+        if s.in_water && input.jump && horiz.length() > 0.1 && got.length() < horiz.length() * 0.5 {
+            // Against the edge of a pool: climb out, from chest deep to half
+            // a metre above the water.
+            vy = (2.0 * p.gravity * (p.height * 0.6 + 0.5)).sqrt();
+        }
         self.momentum = if s.grounded || got.length() >= horiz.length() * 0.999 {
             horiz
         } else {
             got
         };
         s.velocity = Vec3::new(got.x, vy, got.z);
-        s.in_danger = self.overlaps(s.feet, height, 0.05, |co| co.user_data == DANGER);
+        s.in_danger = self.danger_at(s.feet);
         s.fell = s.feet.y < self.lowest - FALL_LIMIT;
         self.state = s;
     }
@@ -420,6 +700,287 @@ mod tests {
         let frames = (seconds * 60.0) as usize;
         for _ in 0..frames {
             sim.step(1.0 / 60.0, &input);
+        }
+    }
+
+    fn block(name: &str, at: [f32; 3], size: [f32; 3], role: Role) -> Piece {
+        Piece::Block(Block {
+            name: name.into(),
+            x: at[0],
+            y: at[1],
+            z: at[2],
+            w: size[0],
+            h: size[1],
+            d: size[2],
+            role,
+        })
+    }
+
+    #[test]
+    fn a_jump_pad_throws_the_feet_to_the_top_of_its_arc_and_no_input_is_needed() {
+        let mut level = floor_level();
+        level.pieces.push(Piece::JumpPad(JumpPad {
+            name: "pad".into(),
+            z: 5.0,
+            to_y: 6.0,
+            to_z: 0.0,
+            ..JumpPad::default()
+        }));
+        let mut sim = Sim::new(&level);
+        sim.spawn(Vec3::new(0.0, 0.0, 5.0));
+        let (mut top, mut at) = (0.0, 0.0);
+        for _ in 0..200 {
+            let s = *sim.step(1.0 / 60.0, &MoveInput::default());
+            if s.feet.y > top {
+                (top, at) = (s.feet.y, s.feet.z);
+            }
+        }
+        assert!((top - 6.0).abs() < 0.25, "{top}");
+        assert!(at.abs() < 0.4, "{at}");
+        // As far again beyond the top.
+        let end = sim.state();
+        assert!(
+            end.grounded && !end.thrown && (end.feet.z + 5.0).abs() < 0.8,
+            "{end:?}"
+        );
+    }
+
+    #[test]
+    fn a_jump_pad_throws_to_the_same_top_from_anywhere_on_it() {
+        let mut level = floor_level();
+        level.pieces.push(Piece::JumpPad(JumpPad {
+            name: "pad".into(),
+            z: 5.0,
+            h: 2.0,
+            to_y: 6.0,
+            to_z: 0.0,
+            ..JumpPad::default()
+        }));
+        let half = JumpPad::default().w / 2.0;
+        for from in [
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::new(half, 0.0, 5.0 + half),
+            Vec3::new(0.0, 1.5, 5.0),
+        ] {
+            let mut sim = Sim::new(&level);
+            sim.spawn(from);
+            let mut top = Vec3::ZERO;
+            for _ in 0..90 {
+                let s = *sim.step(1.0 / 60.0, &MoveInput::default());
+                if s.feet.y > top.y {
+                    top = s.feet;
+                }
+            }
+            let off = top.distance(Vec3::new(0.0, 6.0, 0.0));
+            assert!(off < 0.5, "from {from}: {top}");
+        }
+    }
+
+    #[test]
+    fn a_teleporter_puts_the_player_at_its_way_out_and_turns_them() {
+        let mut level = floor_level();
+        level.pieces.push(Piece::Teleporter(Teleporter {
+            name: "gate".into(),
+            z: -4.0,
+            to_x: 7.0,
+            to_z: 7.0,
+            facing: 90.0,
+            ..Teleporter::default()
+        }));
+        let mut sim = Sim::new(&level);
+        sim.spawn(Vec3::ZERO);
+        let walk = MoveInput {
+            forward: 1.0,
+            ..MoveInput::default()
+        };
+        let mut turn = None;
+        for _ in 0..120 {
+            sim.step(1.0 / 60.0, &walk);
+            turn = turn.or(sim.take_turn());
+            if turn.is_some() {
+                break;
+            }
+        }
+        assert!((turn.unwrap().to_degrees() - 90.0).abs() < 0.01);
+        assert!(sim.state().feet.distance(Vec3::new(7.0, 0.0, 7.0)) < 0.5);
+        // Not drawn on the way there.
+        assert!(sim.drawn().feet.distance(Vec3::new(7.0, 0.0, 7.0)) < 0.5);
+    }
+
+    #[test]
+    fn a_lift_carries_the_player_up_and_back_down() {
+        let mut level = floor_level();
+        level.pieces.push(Piece::Lift(Lift {
+            name: "lift".into(),
+            ..Lift::default()
+        }));
+        let mut sim = Sim::new(&level);
+        sim.spawn(Vec3::new(0.0, 0.3, 0.0));
+        // Waits 1.5 s, goes 3 m up in 2 s, waits, and comes back.
+        run(&mut sim, 1.4, MoveInput::default());
+        assert!(
+            (sim.state().feet.y - 0.25).abs() < 0.08,
+            "{:?}",
+            sim.state()
+        );
+        run(&mut sim, 2.8, MoveInput::default());
+        assert!(
+            (sim.state().feet.y - 3.25).abs() < 0.08,
+            "{:?}",
+            sim.state()
+        );
+        assert!(sim.state().grounded);
+        run(&mut sim, 3.0, MoveInput::default());
+        assert!(
+            (sim.state().feet.y - 0.25).abs() < 0.08,
+            "{:?}",
+            sim.state()
+        );
+    }
+
+    #[test]
+    fn the_player_swims_up_in_water_and_climbs_out() {
+        // A pool 4 m deep: the floor around it is at 4 m.
+        let mut level = Level::new("t", Preset::Fps);
+        level.pieces.push(block(
+            "bottom",
+            [0.0, -1.0, 0.0],
+            [20.0, 1.0, 20.0],
+            Role::Floor,
+        ));
+        level.pieces.push(block(
+            "side",
+            [0.0, 0.0, -7.0],
+            [20.0, 4.0, 6.0],
+            Role::Solid,
+        ));
+        level.pieces.push(block(
+            "pool",
+            [0.0, 0.0, 3.0],
+            [20.0, 3.8, 14.0],
+            Role::Water,
+        ));
+        let mut sim = Sim::new(&level);
+        sim.spawn(Vec3::new(0.0, 0.0, 2.0));
+        run(&mut sim, 0.2, MoveInput::default());
+        assert!(sim.state().in_water);
+        let up = MoveInput {
+            forward: 1.0,
+            jump: true,
+            ..MoveInput::default()
+        };
+        let mut out = false;
+        for _ in 0..600 {
+            let s = *sim.step(1.0 / 60.0, &up);
+            out |= s.feet.y > 3.9 && s.feet.z < -4.2;
+        }
+        assert!(out, "{:?}", sim.state());
+    }
+
+    #[test]
+    fn the_player_walks_up_a_sloped_brush_and_not_through_it() {
+        let mut level = floor_level();
+        // Turned by 30 degrees, so nothing about it lines up with the axes.
+        let turn = |x: f32, z: f32| {
+            let (s, c) = 30f32.to_radians().sin_cos();
+            [x * c - z * s, x * s + z * c]
+        };
+        let mut points = Vec::new();
+        for (x, y, z) in [
+            (-1.5, 0.0, 3.0),
+            (1.5, 0.0, 3.0),
+            (-1.5, 0.0, -3.0),
+            (1.5, 0.0, -3.0),
+            (-1.5, 2.0, -3.0),
+            (1.5, 2.0, -3.0),
+        ] {
+            let [x, z] = turn(x, z);
+            points.push([x, y, z]);
+        }
+        level.pieces.push(Piece::Brush(blockout_core::level::Brush {
+            name: "slope".into(),
+            points,
+            ..Default::default()
+        }));
+        let mut sim = Sim::new(&level);
+        let [x, z] = turn(0.0, 5.0);
+        sim.spawn(Vec3::new(x, 0.0, z));
+        let up = MoveInput {
+            forward: 1.0,
+            yaw: 30f32.to_radians(),
+            ..MoveInput::default()
+        };
+        run(&mut sim, 1.6, up);
+        let feet = sim.state().feet;
+        assert!(feet.y > 1.0 && feet.y < 2.1, "{feet}");
+    }
+
+    #[test]
+    fn the_headless_player_takes_pads_teleporters_and_lifts() {
+        use blockout_core::level::Marker;
+        use blockout_core::level::MarkerType;
+        let shelf = |y: f32, z: f32| {
+            block(
+                &format!("shelf{y}"),
+                [0.0, y - 0.5, z],
+                [8.0, 0.5, 6.0],
+                Role::Floor,
+            )
+        };
+        let marker = |t: MarkerType, y: f32, z: f32| {
+            Piece::Marker(Marker {
+                name: t.name().into(),
+                marker: t,
+                y,
+                z,
+                x: 2.0,
+                ..Marker::default()
+            })
+        };
+        let ways: [Piece; 3] = [
+            Piece::JumpPad(JumpPad {
+                name: "pad".into(),
+                z: 2.0,
+                to_y: 7.5,
+                to_z: -7.0,
+                ..JumpPad::default()
+            }),
+            Piece::Teleporter(Teleporter {
+                name: "gate".into(),
+                z: 2.0,
+                to_x: -2.0,
+                to_y: 6.0,
+                to_z: -12.0,
+                ..Teleporter::default()
+            }),
+            Piece::Lift(Lift {
+                name: "lift".into(),
+                z: -7.9,
+                to_y: 5.75,
+                to_z: -7.9,
+                ..Lift::default()
+            }),
+        ];
+        for way in ways {
+            let mut level = floor_level();
+            level.pieces.push(shelf(6.0, -12.0));
+            level.pieces.push(marker(MarkerType::Start, 0.0, 8.0));
+            level.pieces.push(marker(MarkerType::Goal, 6.0, -13.0));
+            let name = way.name().to_string();
+            assert!(blockout_core::check(&level).route.is_none());
+            level.pieces.push(way);
+            let route = blockout_core::check(&level)
+                .route
+                .unwrap_or_else(|| panic!("no way by {name}"));
+            assert_eq!(route.rides, 1, "{name}");
+            let points: Vec<Vec3> = route.points.iter().map(|p| Vec3::from(*p)).collect();
+            let got = play_route(
+                &level,
+                Vec3::new(2.0, 0.0, 8.0),
+                &points,
+                &BotOptions::default(),
+            );
+            assert!(got.complete, "{name}: {} {:?}", got.message, route.points);
         }
     }
 
@@ -553,6 +1114,36 @@ mod tests {
             }
             assert_eq!(top > h - 0.2, climbs, "ramp {h} m high: reached {top}");
         }
+    }
+
+    #[test]
+    fn the_headless_player_jumps_over_danger_that_has_no_way_around() {
+        use blockout_core::level::{Marker, MarkerType};
+        let mut level = floor_level();
+        level.pieces.push(block(
+            "lava",
+            [0.0, 0.0, 0.0],
+            [20.0, 0.1, 1.5],
+            Role::Danger,
+        ));
+        for (t, z) in [(MarkerType::Start, 7.0), (MarkerType::Goal, -7.0)] {
+            level.pieces.push(Piece::Marker(Marker {
+                name: t.name().into(),
+                marker: t,
+                z,
+                ..Marker::default()
+            }));
+        }
+        let route = blockout_core::check(&level).route.unwrap();
+        assert_eq!(route.jumps, 1);
+        let points: Vec<Vec3> = route.points.iter().map(|p| Vec3::from(*p)).collect();
+        let got = play_route(
+            &level,
+            Vec3::new(0.0, 0.0, 7.0),
+            &points,
+            &BotOptions::default(),
+        );
+        assert!(got.complete, "{} {:?}", got.message, route.points);
     }
 
     #[test]

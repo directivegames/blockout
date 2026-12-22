@@ -1,10 +1,10 @@
 //! The app driven by made-up mouse and keyboard input, drawn off screen.
 //! Each test skips itself when no GPU (or software stand-in) opens.
 
-use blockout_core::level::{Level, Piece};
+use blockout_core::level::{Block, Brush, Level, MarkerType, Piece, Preset, Role};
 use blockout_core::settings::Settings;
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 use crate::editor::{Editor, Layout, Tool};
 use crate::frame::Frame;
@@ -312,9 +312,9 @@ fn the_body_shows_from_behind_and_only_its_shadow_from_its_eyes() {
     rig.step(30);
     let hidden = |rig: &Rig| {
         let play = rig.frame.s.play.as_ref().unwrap();
-        let (tris, hidden) = play.figure(&play.camera(&rig.frame.s.ed.level));
+        let (tris, seen) = play.figure(&play.camera(&rig.frame.s.ed.level));
         assert!(tris.vertices.iter().flat_map(|v| v.pos).all(f32::is_finite));
-        hidden
+        seen < tris.indices.len() as u32
     };
     assert!(hidden(&rig));
     rig.tap(Key::V);
@@ -788,4 +788,193 @@ fn an_added_floor_is_shown_and_undo_takes_it_away() {
     ed.undo();
     assert_eq!(shown(&ed).name, "Ground", "the nearest one left");
     assert!(!ed.checks_old, "empty floors change nothing for the player");
+}
+
+/// The one piece of this kind that a tool has just made.
+fn made(rig: &mut Rig, kind: &str) -> Piece {
+    let ed = rig.ed();
+    assert_eq!(ed.selection.len(), 1, "the new {kind} is selected");
+    let p = ed.level.get(&ed.selection[0]).unwrap().clone();
+    assert_eq!(p.kind(), kind);
+    p
+}
+
+#[test]
+fn every_tool_makes_its_piece() {
+    let empty = Level::new("t", Preset::Arena);
+    let Some(mut rig) = Rig::new(empty, None) else {
+        return;
+    };
+    for (i, (tool, kind)) in [
+        (Tool::Brush, "brush"),
+        (Tool::Curve, "curve"),
+        (Tool::Lift, "lift"),
+        (Tool::JumpPad, "jump_pad"),
+        (Tool::Teleporter, "teleporter"),
+        (Tool::Marker(MarkerType::Spawn), "spawn"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.tap(Key::Escape);
+        rig.ed().tool = tool;
+        let x = i as f32 * 3.0 - 8.0;
+        let (a, b) = (rig.plan(x, -2.0), rig.plan(x + 2.0, 1.0));
+        // Markers go where the mouse clicks.
+        if kind == "spawn" {
+            rig.click(a);
+        } else {
+            rig.drag(a, b);
+        }
+        made(&mut rig, kind);
+        assert_eq!(rig.ed().tool, Tool::Select);
+    }
+    assert_eq!(rig.ed().level.pieces.len(), 6);
+    rig.ed().level.validate().unwrap();
+    // They show in the 3D view, and play mode starts with them.
+    rig.ed().layout = Layout::Split;
+    rig.step(2);
+    rig.tap(Key::P);
+    rig.step(10);
+    assert!(rig.frame.s.play.is_some());
+}
+
+#[test]
+fn dragging_a_corner_of_a_brush_moves_the_corners_above_and_below_with_it() {
+    let mut level = Level::new("t", Preset::Fps);
+    level.pieces.push(Piece::Brush(Brush {
+        name: "b".into(),
+        points: Brush::prism(&[[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]], 2.0),
+        ..Brush::default()
+    }));
+    let Some(mut rig) = Rig::new(level, None) else {
+        return;
+    };
+    rig.ed().select(Some("b"), false);
+    rig.step(1);
+    let corners = |rig: &mut Rig| {
+        let Some(Piece::Brush(b)) = rig.ed().level.get("b").cloned() else {
+            panic!()
+        };
+        b.corners()
+    };
+    let before = corners(&mut rig);
+    let at = before[0];
+    let (from, to) = (rig.plan(at.x, at.z), rig.plan(at.x * 2.0, at.z * 1.5));
+    rig.drag(from, to);
+    let after = corners(&mut rig);
+    let moved = |c: &glam::Vec3| (c.x - at.x * 2.0).abs() < 0.01 && (c.z - at.z * 1.5).abs() < 0.01;
+    assert_eq!(after.iter().filter(|c| moved(c)).count(), 2, "{after:?}");
+    let still = after
+        .iter()
+        .filter(|c| before.iter().any(|b| b.distance(**c) < 0.01));
+    assert_eq!(still.count(), before.len() - 2);
+    assert!(rig.ed().history.can_undo());
+}
+
+#[test]
+fn dragging_the_target_of_a_jump_pad_aims_it() {
+    let empty = Level::new("t", Preset::Arena);
+    let Some(mut rig) = Rig::new(empty, None) else {
+        return;
+    };
+    rig.ed().tool = Tool::JumpPad;
+    let (a, b) = (rig.plan(-1.0, 3.0), rig.plan(1.0, 5.0));
+    rig.drag(a, b);
+    let Piece::JumpPad(pad) = made(&mut rig, "jump_pad") else {
+        panic!()
+    };
+    let (from, to) = (rig.plan(pad.to_x, pad.to_z), rig.plan(-5.0, -6.0));
+    rig.drag(from, to);
+    let Piece::JumpPad(after) = made(&mut rig, "jump_pad") else {
+        panic!()
+    };
+    assert_eq!((after.to_x, after.to_z, after.to_y), (-5.0, -6.0, pad.to_y));
+    assert_eq!((after.x, after.z), (pad.x, pad.z));
+}
+
+#[test]
+fn a_quake_level_opens_as_an_unsaved_level() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("box.map");
+    let side =
+        |a: &str, b: &str, c: &str| format!("( {a} ) ( {b} ) ( {c} ) base/floor 0 0 0 1 1\n");
+    let map = [
+        "{\n\"classname\" \"worldspawn\"\n\"message\" \"Box\"\n{\n".to_string(),
+        side("-256 0 0", "-256 1 0", "-256 0 1"),
+        side("256 0 0", "256 0 1", "256 1 0"),
+        side("0 -256 0", "0 -256 1", "1 -256 0"),
+        side("0 256 0", "1 256 0", "0 256 1"),
+        side("0 0 -16", "1 0 -16", "0 1 -16"),
+        side("0 0 0", "0 1 0", "1 0 0"),
+        "}\n}\n{\n\"classname\" \"info_player_deathmatch\"\n\"origin\" \"0 0 32\"\n}\n".to_string(),
+    ]
+    .concat();
+    std::fs::write(&path, map).unwrap();
+    rig.frame.open_path(path.clone());
+    rig.step(2);
+    assert_eq!(rig.ed().level.name, "box: Box");
+    assert_eq!(rig.ed().level.pieces.len(), 2);
+    assert!(rig.ed().path.is_none() && rig.ed().dirty());
+    assert!(rig.ed().hide_blockers);
+    // A damaged one leaves the open level alone.
+    std::fs::write(&path, "{ nonsense").unwrap();
+    rig.frame.open_path(path);
+    assert_eq!(rig.ed().level.name, "box: Box");
+}
+
+#[test]
+fn a_file_with_several_levels_asks_which_and_escape_closes_the_list() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let name = rig.ed().level.name.clone();
+    rig.frame.s.pick = Some(crate::ui::Pick {
+        path: "missing.pk3".into(),
+        names: (0..40).map(|i| format!("q3dm{i}")).collect(),
+    });
+    rig.step(3);
+    // The list has the keyboard: P does not start play mode.
+    rig.tap(Key::P);
+    assert!(rig.frame.s.play.is_none());
+    rig.tap(Key::Escape);
+    assert!(rig.frame.s.pick.is_none());
+    assert_eq!(rig.ed().level.name, name);
+}
+
+#[test]
+fn a_hidden_blocker_is_not_clicked_in_the_views() {
+    let mut level = Level::new("t", Preset::Fps);
+    level.pieces.push(Piece::Block(Block {
+        name: "clip".into(),
+        role: Role::Blocker,
+        ..Block::default()
+    }));
+    let Some(mut rig) = Rig::new(level, None) else {
+        return;
+    };
+    let above = Vec3::new(0.0, 20.0, 0.0);
+    let at = rig.plan(0.0, 0.0);
+    rig.click(at);
+    assert_eq!(rig.ed().selection, ["clip"]);
+    assert!(rig.ed().piece_at_ray(above, Vec3::NEG_Y).is_some());
+    rig.ed().selection.clear();
+    rig.ed().hide_blockers = true;
+    rig.click(at);
+    assert!(rig.ed().selection.is_empty());
+    assert!(rig.ed().piece_at_ray(above, Vec3::NEG_Y).is_none());
+    // With many, they start hidden.
+    let mut level = rig.ed().level.clone();
+    assert!(!Editor::new(level.clone(), None).hide_blockers);
+    for i in 0..21 {
+        level.pieces.push(Piece::Block(Block {
+            name: format!("clip_{i}"),
+            role: Role::Blocker,
+            ..Block::default()
+        }));
+    }
+    assert!(Editor::new(level, None).hide_blockers);
 }

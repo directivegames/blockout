@@ -91,11 +91,12 @@ impl Floors {
         })
     }
 
-    /// The floor that stairs or a ramp lead up to, if they reach one.
+    /// The floor that stairs, a ramp or a lift lead up to, if they reach one.
     pub fn way_up(&self, piece: &Piece) -> Option<usize> {
         let (bottom, top) = match piece {
             Piece::Stairs(s) => (s.y, s.y + s.h),
             Piece::Ramp(r) => (r.y, r.y + r.h),
+            Piece::Lift(l) => (l.y + l.h, l.to_y + l.h),
             _ => return None,
         };
         let to = self.at(top);

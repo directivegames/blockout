@@ -3,6 +3,23 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
+## Unreleased
+
+- File > Import Quake III level… turns levels of Quake III Arena into Blockout levels: `.bsp`, `.map`, or one from a `.pk3`. You need your own copy of the game. `blockout-cli import` and AI agents can convert a whole folder at once.
+- New pieces: free-form solids (Brush), curved sheets (Arch), lifts, jump pads and teleporters. They work in play mode, and the checks count them as ways to get somewhere.
+- Water, as a role: the player swims in it.
+- Spawn markers, for games where players appear in many places. After you die, play goes on at the next one.
+- A new player preset, "Arena shooter", with the size and speed of Quake III Arena's player.
+- `blockout-cli play --to all` sends the computer player from the start to each marker, and says which it reached.
+- The route goes around danger with room to spare, and jumps over it only when there is no other way.
+- A piece attached to the side of another no longer counts as floating.
+- More than 20 problems of the same kind show as three and a count.
+- Blockers no longer show in the realistic light of play mode. View > Hide blockers leaves them out of the views too, and `blockout-cli render --no-blockers` out of the pictures. Levels with more than 20 open with them hidden.
+- The checks know more ways: up ramps and steps made of blockers, off a lift at a floor between its ends, and from one jump pad to the next. A pickup in the air counts as reached when the player can jump or fly through it.
+- The checks are stricter about jumps, falls and throws: the whole body has to fit through, not only its middle.
+- The computer player steps off edges, runs up for long jumps, and goes back for another try after it misses one.
+- A jump pad throws the player to the top of its arc from anywhere on it.
+
 ## 0.3.0 (2026-12-22)
 
 Play mode looks much better: real light and shadows, and a moving body for the player.

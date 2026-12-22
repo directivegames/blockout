@@ -16,7 +16,7 @@ pub fn render(level: &Level, report: Option<&Report>, args: &RenderArgs) -> Resu
     } else {
         (args.width, args.height)
     };
-    let rgba = render_image(level, report, &view, w, h).map_err(|e| anyhow!(e))?;
+    let rgba = render_image(level, report, &view, !args.blockers, w, h).map_err(|e| anyhow!(e))?;
     encode_png(w, h, &rgba)
 }
 

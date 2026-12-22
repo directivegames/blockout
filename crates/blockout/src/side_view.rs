@@ -71,6 +71,12 @@ pub fn show(ui: &egui::Ui, rect: Rect, ed: &mut Editor) {
         let (x, w, y, h, up) = match p {
             Piece::Stairs(s) => (s.x, s.w, s.y, s.h, s.up),
             Piece::Ramp(r) => (r.x, r.w, r.y, r.h, r.up),
+            Piece::Lift(l) => {
+                let from = Pos2::new(to_x(l.x), to_y(l.y + l.h));
+                let to = Pos2::new(to_x(l.to_x), to_y(l.to_y + l.h));
+                painter.line_segment([from, to], Stroke::new(2.0, look.select));
+                continue;
+            }
             Piece::Marker(m) if matches!(m.marker, MarkerType::Start | MarkerType::Goal) => {
                 let [r, g, b] = m.marker.color().map(|v| (v * 255.0) as u8);
                 let at = Pos2::new(to_x(m.x), to_y(m.y) - 5.0);

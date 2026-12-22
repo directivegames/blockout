@@ -83,6 +83,11 @@ pub fn look(ctx: &egui::Context) -> Look {
     }
 }
 
+pub fn rgb(c: [f32; 3]) -> Color32 {
+    let [r, g, b] = c.map(|v| (v * 255.0) as u8);
+    Color32::from_rgb(r, g, b)
+}
+
 /// The marker's colour as text: darker on a light theme, lighter on a dark
 /// one.
 pub fn marker_color(m: MarkerType, dark: bool) -> Color32 {

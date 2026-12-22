@@ -121,6 +121,8 @@ pub struct RenderArgs {
     pub floor: Option<String>,
     pub labels: bool,
     pub checks: bool,
+    /// Draw blockers, the walls the player does not see.
+    pub blockers: bool,
     pub highlight: Vec<String>,
 }
 
@@ -134,6 +136,7 @@ impl Default for RenderArgs {
             floor: None,
             labels: true,
             checks: true,
+            blockers: true,
             highlight: Vec::new(),
         }
     }
@@ -151,6 +154,7 @@ pub fn render(level: &Level, args: &RenderArgs) -> Result<Vec<u8>> {
                 cut: args.cut,
                 floor: args.floor.as_deref(),
                 labels: args.labels,
+                blockers: args.blockers,
                 report: report.as_ref(),
                 highlight: &args.highlight,
                 trails: &[],
@@ -170,6 +174,7 @@ pub fn diff(old: &Level, new: &Level, args: &RenderArgs) -> Result<Vec<u8>> {
             cut: args.cut,
             floor: args.floor.as_deref(),
             labels: args.labels,
+            blockers: args.blockers,
             report: None,
             highlight: &[],
             trails: &[],

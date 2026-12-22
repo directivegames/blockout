@@ -41,6 +41,8 @@ egui-wgpu = { version = "0.37", default-features = false, features = ["winit"] }
 egui-winit = { version = "0.37", default-features = false }
 glam = "0.34.4"
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Unpacks the .pk3 files of Quake III Arena. Already here through flate2.
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 pollster = "1.0.3"
 rfd = { version = "0.18.0", default-features = false }
 schemars = "1.2"

@@ -4,9 +4,10 @@
 
 use blockout_core::check::Severity;
 use blockout_core::command::Command;
-use blockout_core::geom::{Shape, piece_bounds};
+use blockout_core::geom::{Shape, piece_bounds, ride};
 use blockout_core::level::{
-    Block, Cut, Dir, Marker, Note, Opening, Piece, Pillar, Ramp, Role, Room, Stairs, snap,
+    Block, Brush, Curve, Cut, Dir, JumpPad, Lift, Marker, Note, Opening, Piece, Pillar, Ramp, Role,
+    Room, Stairs, Teleporter, snap,
 };
 use blockout_core::plan::shown_parts;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -19,21 +20,26 @@ use crate::style::{self, Look};
 #[derive(Debug, Clone)]
 pub enum PlanDrag {
     Pan,
-    Move {
-        start: V2,
-    },
-    /// Moving the edges of a piece's footprint: which edges (-1 west/north
-    /// edge, 1 east/south edge, 0 neither) on x and z.
-    Resize {
-        name: String,
-        ex: i8,
-        ez: i8,
-    },
-    Create {
-        tool: Tool,
-        start: V2,
-    },
+    Move { start: V2 },
+    Resize { name: String, grip: Grip },
+    Create { tool: Tool, start: V2 },
 }
+
+/// What a handle of the selected piece moves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Grip {
+    /// The edges of its footprint: which edges (-1 west/north edge, 1
+    /// east/south edge, 0 neither) on x and z.
+    Side(i8, i8),
+    /// A corner of a brush, by its place in the list, with those right above
+    /// and below it.
+    Corner(usize),
+    /// Where a jump pad, a teleporter or a lift takes the player.
+    To,
+}
+
+/// With more pieces than this, only rooms and markers get their names.
+const MOST_NAMED: usize = 300;
 
 struct View {
     rect: Rect,
@@ -104,6 +110,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         .solids
         .iter()
         .filter(|s| ed.cut.is_none_or(|c| s.shape.bounds().min.y < c))
+        .filter(|s| {
+            let name = ed.level.pieces.get(s.piece).map(|p| p.name());
+            ed.shows(s.role) || name.is_some_and(|n| ed.selection.iter().any(|x| x == n))
+        })
         .filter(|s| shown.is_none_or(|f| ed.floors.of_solid(&ed.level, s) == Some(f)))
         .collect();
     solids.sort_by(|a, b| a.shape.bounds().max.y.total_cmp(&b.shape.bounds().max.y));
@@ -124,12 +134,12 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             fill = fill.gamma_multiply(0.4);
         }
         let line = Stroke::new(1.0, color(base, 0.45));
-        match s.shape {
+        match &s.shape {
             Shape::Box(b) | Shape::Wedge { b, .. } => {
                 let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
                 painter.rect(r, 0.0, fill, line, StrokeKind::Inside);
-                if let Shape::Wedge { up, .. } = s.shape {
-                    chevron(&painter, r, up, color(base, 0.4));
+                if let Shape::Wedge { up, .. } = &s.shape {
+                    chevron(&painter, r, *up, color(base, 0.4));
                 }
             }
             Shape::Cylinder {
@@ -137,6 +147,14 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             } => {
                 let p = v.to_screen(c.x, c.z);
                 painter.circle(p, radius * v.scale, fill, line);
+            }
+            Shape::Hull(h) => {
+                let pts = h.outline.iter().map(|p| v.to_screen(p.x, p.y)).collect();
+                painter.add(egui::Shape::convex_polygon(pts, fill, Stroke::NONE));
+                for [a, b] in &h.edges {
+                    let ends = [v.to_screen(a.x, a.z), v.to_screen(b.x, b.z)];
+                    painter.line_segment(ends, line);
+                }
             }
         }
     }
@@ -147,7 +165,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
     {
         for p in &ed.level.pieces {
             if ed.floors.of_piece(&ed.level, p) == below
-                && matches!(p, Piece::Room(_) | Piece::Block(_) | Piece::Pillar(_))
+                && matches!(
+                    p,
+                    Piece::Room(_) | Piece::Block(_) | Piece::Pillar(_) | Piece::Brush(_)
+                )
                 && let Some(b) = piece_bounds(&ed.level, p)
             {
                 let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
@@ -170,6 +191,23 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
                 Color32::from_rgba_unmultiplied(230, 40, 40, 90).gamma_multiply(fresh),
             );
         }
+    }
+
+    // Jump pads, teleporters and lifts, and where they go.
+    for p in ed.level.pieces.iter().filter(|p| on_floor(p)) {
+        let Some(ride) = ride(&ed.level, p) else {
+            continue;
+        };
+        let col = style::rgb(ride.color);
+        let b = &ride.from;
+        let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z);
+        let edge = Stroke::new(1.5, col.lerp_to_gamma(Color32::BLACK, 0.4));
+        painter.rect(r, 2.0, col.gamma_multiply(0.75), edge, StrokeKind::Inside);
+        let way: Vec<Pos2> = ride.way.iter().map(|p| v.to_screen(p.x, p.z)).collect();
+        if let Some(end) = way.last() {
+            painter.circle_filled(*end, 4.0, edge.color);
+        }
+        painter.add(egui::Shape::line(way, Stroke::new(2.0, edge.color)));
     }
 
     // Openings: a bar across the gap.
@@ -249,7 +287,11 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         }
     }
     let handles = resize_handles(ed, &v);
-    for (_, _, p) in &handles {
+    for (grip, p) in &handles {
+        if *grip == Grip::To {
+            painter.circle(*p, 6.0, Color32::WHITE, Stroke::new(2.0, look.select));
+            continue;
+        }
         painter.rect(
             Rect::from_center_size(*p, Vec2::splat(9.0)),
             1.0,
@@ -292,6 +334,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             Piece::Room(r) => format!("{}\n{}×{} m", r.name, r.w, r.d),
             Piece::Marker(m) => m.name.clone(),
             Piece::Opening(_) | Piece::Note(_) => continue,
+            // The names of very many pieces would hide the level.
+            _ if ed.level.pieces.len() > MOST_NAMED => continue,
             other if v.scale > 14.0 => other.name().to_string(),
             _ => continue,
         };
@@ -388,7 +432,7 @@ fn interact(
     resp: &egui::Response,
     ed: &mut Editor,
     v: &View,
-    handles: &[(i8, i8, Pos2)],
+    handles: &[(Grip, Pos2)],
 ) {
     // Zoom about the pointer.
     if resp.hovered() {
@@ -432,14 +476,10 @@ fn interact(
                 start: w,
             });
         } else if ed.tool == Tool::Select {
-            if let Some((ex, ez, _)) = handles
-                .iter()
-                .find(|(_, _, hp)| hp.distance(p) < 8.0)
-                .copied()
-            {
+            if let Some((grip, _)) = handles.iter().find(|(_, hp)| hp.distance(p) < 8.0).copied() {
                 let name = ed.selection[0].clone();
                 ed.begin_drag(&format!("Resize {name}"));
-                ed.plan_drag = Some(PlanDrag::Resize { name, ex, ez });
+                ed.plan_drag = Some(PlanDrag::Resize { name, grip });
             } else {
                 if let Some(hit) = ed.piece_at_plan(w.x, w.y)
                     && !ed.selection.contains(&hit)
@@ -474,9 +514,9 @@ fn interact(
                 ed.plan_drag = None;
             }
         }
-        Some(PlanDrag::Resize { name, ex, ez }) => {
+        Some(PlanDrag::Resize { name, grip }) => {
             if let Some(c) = cur
-                && let Some(cmd) = resize_command(ed, &name, ex, ez, c)
+                && let Some(cmd) = resize_command(ed, &name, grip, c)
             {
                 ed.drag_to(&[cmd]);
             }
@@ -527,7 +567,9 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
         Tool::Room => V2::new(8.0, 8.0),
         Tool::Ramp => V2::new(2.0, 4.0),
         Tool::Stairs => V2::new(2.0, 5.0),
-        Tool::Cut => V2::new(2.0, 2.0),
+        Tool::Cut | Tool::Brush | Tool::JumpPad | Tool::Lift => V2::new(2.0, 2.0),
+        Tool::Curve => V2::new(4.0, 2.0),
+        Tool::Teleporter => V2::new(1.5, 0.5),
         _ => V2::new(1.0, 1.0),
     };
     let center = if click {
@@ -599,6 +641,70 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
             y: floor - 0.5,
             h: 1.0,
             ..Cut::default()
+        }),
+        Tool::Brush => {
+            let (hx, hz) = (size.x / 2.0, size.y / 2.0);
+            Piece::Brush(Brush {
+                x: center.x,
+                y: floor,
+                z: center.y,
+                points: Brush::prism(&[[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]], 2.0),
+                ..Brush::default()
+            })
+        }
+        Tool::Curve => {
+            // The usual arch, stretched to the footprint.
+            let mut arch = Curve {
+                x: center.x,
+                y: floor,
+                z: center.y,
+                ..Curve::default()
+            };
+            for p in &mut arch.points {
+                *p = [
+                    p[0] * size.x / 4.0,
+                    p[1] * size.x / 4.0,
+                    p[2] * size.y / 2.0,
+                ];
+            }
+            Piece::Curve(arch)
+        }
+        Tool::Lift => {
+            let up = storey.and_then(|s| s.get(1)).map(|next| next.y - floor);
+            Piece::Lift(Lift {
+                x: center.x,
+                y: floor,
+                z: center.y,
+                w: size.x,
+                d: size.y,
+                to_x: center.x,
+                // Its top level with the next floor, if there is one.
+                to_y: floor + up.map_or(3.0, |up| up - Lift::default().h).max(0.25),
+                to_z: center.y,
+                ..Lift::default()
+            })
+        }
+        Tool::JumpPad => Piece::JumpPad(JumpPad {
+            x: center.x,
+            y: floor,
+            z: center.y,
+            w: size.x,
+            d: size.y,
+            to_x: center.x,
+            to_y: floor + 5.0,
+            to_z: center.y - 4.0,
+            ..JumpPad::default()
+        }),
+        Tool::Teleporter => Piece::Teleporter(Teleporter {
+            x: center.x,
+            y: floor,
+            z: center.y,
+            w: size.x,
+            d: size.y,
+            to_x: center.x,
+            to_y: floor,
+            to_z: center.y + size.y / 2.0 + 4.0,
+            ..Teleporter::default()
         }),
         _ => return,
     };
@@ -684,25 +790,32 @@ fn nearest_wall(ed: &Editor, w: V2) -> Option<(String, Dir, f32)> {
     best.map(|(_, n, s, o)| (n, s, o))
 }
 
-/// Handles on the edges and corners of the one selected piece, if it has a
-/// rectangular footprint.
-fn resize_handles(ed: &Editor, v: &View) -> Vec<(i8, i8, Pos2)> {
+/// Handles on the edges and corners of the one selected piece, and at the
+/// other end of one that carries the player.
+fn resize_handles(ed: &Editor, v: &View) -> Vec<(Grip, Pos2)> {
     let [name] = ed.selection.as_slice() else {
         return Vec::new();
     };
     let Some(p) = ed.level.get(name) else {
         return Vec::new();
     };
-    if !matches!(
-        p,
-        Piece::Room(_) | Piece::Block(_) | Piece::Ramp(_) | Piece::Stairs(_) | Piece::Cut(_)
-    ) {
-        return Vec::new();
+    let mut out: Vec<(Grip, Pos2)> = Vec::new();
+    // First, as it wins where two are at one place.
+    if let Some(ride) = ride(&ed.level, p) {
+        out.push((Grip::To, v.to_screen(ride.to.x, ride.to.z)));
+    }
+    if let Piece::Brush(b) = p {
+        for (i, c) in b.corners().iter().enumerate() {
+            // One for all the corners above each other.
+            let at = v.to_screen(c.x, c.z);
+            if !out.iter().any(|(_, o)| o.distance(at) < 0.5) {
+                out.push((Grip::Corner(i), at));
+            }
+        }
     }
     let Some((x0, z0, x1, z1)) = footprint(p) else {
-        return Vec::new();
+        return out;
     };
-    let mut out = Vec::new();
     for ex in [-1i8, 0, 1] {
         for ez in [-1i8, 0, 1] {
             if ex == 0 && ez == 0 {
@@ -718,7 +831,7 @@ fn resize_handles(ed: &Editor, v: &View) -> Vec<(i8, i8, Pos2)> {
                 1 => z1,
                 _ => (z0 + z1) / 2.0,
             };
-            out.push((ex, ez, v.to_screen(x, z)));
+            out.push((Grip::Side(ex, ez), v.to_screen(x, z)));
         }
     }
     out
@@ -732,14 +845,44 @@ fn footprint(p: &Piece) -> Option<(f32, f32, f32, f32)> {
         Piece::Ramp(r) => (r.x, r.z, r.w, r.d),
         Piece::Stairs(r) => (r.x, r.z, r.w, r.d),
         Piece::Cut(r) => (r.x, r.z, r.w, r.d),
+        Piece::Lift(r) => (r.x, r.z, r.w, r.d),
+        Piece::JumpPad(r) => (r.x, r.z, r.w, r.d),
+        Piece::Teleporter(r) => (r.x, r.z, r.w, r.d),
         _ => return None,
     };
     Some((x - w / 2.0, z - d / 2.0, x + w / 2.0, z + d / 2.0))
 }
 
-fn resize_command(ed: &Editor, name: &str, ex: i8, ez: i8, cur: V2) -> Option<Command> {
+fn resize_command(ed: &Editor, name: &str, grip: Grip, cur: V2) -> Option<Command> {
     let before = &ed.drag.as_ref()?.before;
     let p = before.get(name)?;
+    let set = |fields: serde_json::Value| {
+        Some(Command::Set {
+            name: name.to_string(),
+            fields: fields.as_object()?.clone(),
+        })
+    };
+    let step = ed.level.grid;
+    let (ex, ez) = match (grip, p) {
+        (Grip::Side(ex, ez), _) => (ex, ez),
+        (Grip::To, _) => {
+            return set(
+                serde_json::json!({ "to_x": snap(cur.x, step), "to_z": snap(cur.y, step) }),
+            );
+        }
+        (Grip::Corner(i), Piece::Brush(b)) => {
+            let from = *b.points.get(i)?;
+            let to = [snap(cur.x, step) - b.x, snap(cur.y, step) - b.z];
+            let mut points = b.points.clone();
+            for q in &mut points {
+                if (q[0] - from[0]).abs() < 1e-3 && (q[2] - from[2]).abs() < 1e-3 {
+                    (q[0], q[2]) = (to[0], to[1]);
+                }
+            }
+            return set(serde_json::json!({ "points": points }));
+        }
+        _ => return None,
+    };
     let (mut x0, mut z0, mut x1, mut z1) = footprint(p)?;
     let g = ed.level.grid;
     let min = g.max(0.25);

@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use blockout_core::command::{Command, History};
 use blockout_core::geom::{Aabb, Built, build, piece_bounds};
-use blockout_core::level::{Level, MarkerType, Piece, Preset};
+use blockout_core::hull::Hull;
+use blockout_core::level::{Level, MarkerType, Piece, Preset, Role};
 use blockout_core::{Floor, Floors, Report, check};
 use glam::{Vec2, Vec3};
 
@@ -23,6 +24,11 @@ pub enum Tool {
     Pillar,
     Opening,
     Cut,
+    Brush,
+    Curve,
+    Lift,
+    JumpPad,
+    Teleporter,
     Marker(MarkerType),
     Note,
 }
@@ -38,6 +44,12 @@ impl Tool {
             Tool::Pillar => "Pillar",
             Tool::Opening => "Door",
             Tool::Cut => "Hole",
+            Tool::Brush => "Brush",
+            Tool::Curve => "Arch",
+            Tool::Lift => "Lift",
+            Tool::JumpPad => "Jump pad",
+            Tool::Teleporter => "Teleporter",
+            Tool::Marker(MarkerType::Spawn) => "Spawn",
             Tool::Marker(MarkerType::Start) => "Start",
             Tool::Marker(MarkerType::Goal) => "Goal",
             Tool::Marker(MarkerType::Checkpoint) => "Checkpoint",
@@ -52,7 +64,16 @@ impl Tool {
     pub fn drags_area(self) -> bool {
         matches!(
             self,
-            Tool::Room | Tool::Block | Tool::Ramp | Tool::Stairs | Tool::Cut
+            Tool::Room
+                | Tool::Block
+                | Tool::Ramp
+                | Tool::Stairs
+                | Tool::Cut
+                | Tool::Brush
+                | Tool::Curve
+                | Tool::Lift
+                | Tool::JumpPad
+                | Tool::Teleporter
         )
     }
 
@@ -61,6 +82,14 @@ impl Tool {
             Tool::Select => "Click to select, drag to move. Shift adds to the selection.",
             Tool::Room | Tool::Block | Tool::Ramp | Tool::Stairs | Tool::Cut => {
                 "Drag out the footprint in the plan view."
+            }
+            Tool::Brush => "Drag out the footprint, then drag its corners for any angle.",
+            Tool::Curve => "Drag out the footprint of an arch.",
+            Tool::Lift | Tool::JumpPad | Tool::Teleporter => {
+                "Drag out the footprint, then drag the round handle to where it takes the player."
+            }
+            Tool::Marker(MarkerType::Spawn) => {
+                "Another place a player can appear. Click where it goes."
             }
             Tool::Opening => "Click on a room's wall in the plan view to cut a door.",
             Tool::Pillar | Tool::Marker(_) | Tool::Note => "Click where it goes.",
@@ -169,6 +198,8 @@ pub struct Editor {
     /// Plan view: outline the floor below.
     pub show_below: bool,
     pub hide_ceilings: bool,
+    /// Leave out the walls players do not see.
+    pub hide_blockers: bool,
     pub show_reach: bool,
     pub drag: Option<Drag>,
     pub plan_drag: Option<crate::plan_view::PlanDrag>,
@@ -205,6 +236,13 @@ impl Editor {
         let file_time = path.as_deref().and_then(modified);
         let floors = Floors::of(&level);
         let first = floors.at(level.start().map_or(0.0, |m| m.y));
+        // A level with this many has them all over its walls, and they would
+        // cover what the player sees.
+        let blockers = level
+            .pieces
+            .iter()
+            .filter(|p| p.role() == Some(Role::Blocker));
+        let hide_blockers = blockers.count() > 20;
         Self {
             saved: level.clone(),
             checked: level.clone(),
@@ -228,6 +266,7 @@ impl Editor {
             },
             cut: None,
             hide_ceilings: true,
+            hide_blockers,
             show_reach: true,
             drag: None,
             plan_drag: None,
@@ -265,6 +304,13 @@ impl Editor {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
         let level = Level::load(path)?;
         Ok(Self::new(level, Some(path.to_path_buf())))
+    }
+
+    /// A level that is in no file yet, and would be lost.
+    pub fn unsaved(level: Level) -> Self {
+        let mut ed = Self::new(level, None);
+        ed.saved = Level::default();
+        ed
     }
 
     pub fn dirty(&self) -> bool {
@@ -707,6 +753,11 @@ impl Editor {
         }
     }
 
+    /// Whether the views show pieces of this role.
+    pub fn shows(&self, role: Role) -> bool {
+        role != Role::Blocker || !self.hide_blockers
+    }
+
     pub fn piece_at_plan(&self, x: f32, z: f32) -> Option<String> {
         // Markers and notes first, then the smallest piece under the point,
         // so a block on a room's floor wins over the room.
@@ -717,6 +768,15 @@ impl Editor {
                 continue;
             };
             if self.cut.is_some_and(|c| b.min.y >= c) || !self.on_floor(piece) {
+                continue;
+            }
+            if piece.role().is_some_and(|r| !self.shows(r)) {
+                continue;
+            }
+            // The box around these is larger than they are.
+            if let Piece::Brush(q) = piece
+                && Hull::new(&q.corners()).is_none_or(|h| h.column(x, z).is_none())
+            {
                 continue;
             }
             let inside = p.x >= b.min.x && p.x <= b.max.x && p.z >= b.min.z && p.z <= b.max.z;
@@ -743,11 +803,18 @@ impl Editor {
     /// The piece a 3D ray hits first.
     pub fn piece_at_ray(&self, origin: Vec3, dir: Vec3) -> Option<String> {
         let mut best: Option<(f32, usize)> = None;
-        if let Some((i, t)) = self.built.ray(origin, dir) {
+        if let Some((i, t)) = self.built.ray(origin, dir, |s| self.shows(s.role)) {
             best = Some((t, self.built.solids[i].piece));
         }
         for (i, piece) in self.level.pieces.iter().enumerate() {
-            if !matches!(piece, Piece::Marker(_) | Piece::Note(_) | Piece::Opening(_)) {
+            if !matches!(
+                piece,
+                Piece::Marker(_)
+                    | Piece::Note(_)
+                    | Piece::Opening(_)
+                    | Piece::JumpPad(_)
+                    | Piece::Teleporter(_)
+            ) {
                 continue;
             }
             if let Some(b) = piece_bounds(&self.level, piece)

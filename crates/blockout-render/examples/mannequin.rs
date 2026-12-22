@@ -59,11 +59,13 @@ fn main() {
             built: &built,
             selected: &[],
             hide_ceilings: false,
+            hide_blockers: false,
             lines: &[],
             cells: None,
             show_markers: false,
             backdrop: Backdrop::default(),
             realistic: true,
+            hide_lifts: false,
         },
     );
     let (w, h) = (1500u32, 215u32);
@@ -82,9 +84,7 @@ fn main() {
             };
             // The mannequin knows its height above the ground itself.
             let tris = body.tris(&shown);
-            let base = all.vertices.len() as u32;
-            all.vertices.extend(tris.vertices);
-            all.indices.extend(tris.indices.iter().map(|i| i + base));
+            all.append(tris);
             for _ in 0..if row == 7 { 5 } else { 4 } {
                 if row == 7 {
                     // Up at 7 m/s, with the default gravity.
@@ -105,7 +105,8 @@ fn main() {
                 body.update(DT, &m, |_| Some(0.0));
             }
         }
-        renderer.set_figure(&gpu.device, &gpu.queue, Some((&all, false)));
+        let seen = all.indices.len() as u32;
+        renderer.set_figure(&gpu.device, &gpu.queue, Some((&all, seen)));
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {

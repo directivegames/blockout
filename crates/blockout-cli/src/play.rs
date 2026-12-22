@@ -2,7 +2,8 @@
 
 use anyhow::{Context as _, Result};
 use blockout_core::check;
-use blockout_core::level::Level;
+use blockout_core::check::{routes_to, touch};
+use blockout_core::level::{Level, MarkerType};
 use blockout_core::plan::{PlanOptions, plan_png};
 use blockout_sim::{BotOptions, BotResult, play_route};
 use glam::Vec3;
@@ -31,6 +32,84 @@ pub fn play(level: &Level, route: Option<Vec<[f32; 3]>>, run: bool) -> Result<Bo
             ..BotOptions::default()
         },
     ))
+}
+
+/// Runs from the start to each of the markers named (or to all that must be
+/// reached), one run each. Says which were reached, as JSON text, and
+/// whether all were.
+pub fn play_to(level: &Level, to: &str, run: bool) -> Result<(String, bool)> {
+    let start = level.start().context("the level has no start marker")?;
+    let start = Vec3::new(start.x, start.y, start.z);
+    let names: Vec<&str> = if to == "all" {
+        level
+            .markers()
+            .filter(|m| m.marker.must_reach())
+            .map(|m| m.name.as_str())
+            .collect()
+    } else {
+        to.split(',').map(str::trim).collect()
+    };
+    if let Some(n) = names
+        .iter()
+        .find(|n| !level.markers().any(|m| m.name == **n))
+    {
+        anyhow::bail!("no marker is named {n:?}");
+    }
+    let routes = routes_to(level, &names);
+    let opts = BotOptions {
+        run,
+        ..BotOptions::default()
+    };
+    // Each run is on its own, so they are shared out between threads.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(name) = names.get(i) else {
+                return done;
+            };
+            let run = routes[i].as_ref().map(|r| {
+                let points: Vec<Vec3> = r.points.iter().map(|p| Vec3::from(*p)).collect();
+                // Pickups are taken by touching them.
+                let take = level
+                    .markers()
+                    .find(|m| m.name == **name && m.marker == MarkerType::Pickup)
+                    .map(|m| touch(&level.player, m))
+                    .map(|b| [b.min.to_array(), b.max.to_array()]);
+                play_route(level, start, &points, &BotOptions { take, ..opts })
+            });
+            let line = match &run {
+                None => {
+                    serde_json::json!({ "marker": name, "complete": false, "message": "The checks found no way there." })
+                }
+                Some(r) => {
+                    serde_json::json!({ "marker": name, "complete": r.complete, "message": r.message })
+                }
+            };
+            done.push((i, run.is_some_and(|r| r.complete), line));
+        }
+    };
+    let mut done = std::thread::scope(|s| {
+        let others: Vec<_> = (1..threads.min(names.len()))
+            .map(|_| s.spawn(work))
+            .collect();
+        let mut done = work();
+        for t in others {
+            done.extend(t.join().expect("a run does not panic"));
+        }
+        done
+    });
+    done.sort_by_key(|d| d.0);
+    let reached = done.iter().filter(|d| d.1).count();
+    let total = done.len();
+    let text = serde_json::json!({
+        "reached": reached,
+        "of": total,
+        "runs": done.into_iter().map(|d| d.2).collect::<Vec<_>>(),
+    });
+    Ok((serde_json::to_string_pretty(&text)?, reached == total))
 }
 
 /// The result as JSON for people and agents: the trail rounded to

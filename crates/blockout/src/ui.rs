@@ -27,6 +27,11 @@ pub enum Action {
     Quit,
     New,
     Open,
+    /// Pick a Quake III Arena file and turn a level in it into ours.
+    Import,
+    /// Import this level of the file in [`Session::pick`], by its place in
+    /// the list.
+    Pick(usize),
     Save,
     SaveAs,
     Export,
@@ -52,6 +57,7 @@ pub enum Then {
     Quit,
     New,
     Open,
+    Import,
     OpenPath(PathBuf),
     /// Install the downloaded update, and open the level in it.
     Update,
@@ -70,6 +76,12 @@ impl Ask {
     }
 }
 
+/// A file with several levels in it, while the user picks one.
+pub struct Pick {
+    pub path: PathBuf,
+    pub names: Vec<String>,
+}
+
 /// The open level and the play run, if one is going.
 pub struct Session {
     pub ed: Editor,
@@ -82,6 +94,8 @@ pub struct Session {
     /// system message box: Windows shows such a box only when the window has
     /// nothing left to draw, and this one always draws the next frame.
     pub ask: Option<Ask>,
+    /// The list of levels in a file, to pick one from.
+    pub pick: Option<Pick>,
     /// The theme button in the status bar.
     pub themes: ThemeButton,
     /// The update offer at the left of the status bar. The window has one;
@@ -124,7 +138,7 @@ pub struct Out {
     pub view3d: Option<egui::Rect>,
 }
 
-const TOOLS: [Tool; 14] = [
+const TOOLS: [Tool; 20] = [
     Tool::Select,
     Tool::Room,
     Tool::Block,
@@ -133,7 +147,13 @@ const TOOLS: [Tool; 14] = [
     Tool::Pillar,
     Tool::Opening,
     Tool::Cut,
+    Tool::Brush,
+    Tool::Curve,
+    Tool::Lift,
+    Tool::JumpPad,
+    Tool::Teleporter,
     Tool::Marker(MarkerType::Start),
+    Tool::Marker(MarkerType::Spawn),
     Tool::Marker(MarkerType::Goal),
     Tool::Marker(MarkerType::Checkpoint),
     Tool::Marker(MarkerType::Enemy),
@@ -158,7 +178,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         return out;
     }
     // The open theme list has the keys, as has the question.
-    let keys_on = s.ask.is_none() && !s.themes.is_open();
+    let keys_on = s.ask.is_none() && s.pick.is_none() && !s.themes.is_open();
     // So does an open menu.
     if keys_on && !egui::Popup::is_any_open(ui.ctx()) {
         keys(ui, s, &mut out);
@@ -262,7 +282,43 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
     if let Some(ask) = &mut s.ask {
         ask_window(ui, ask, &mut out);
     }
+    if let Some(pick) = &s.pick
+        && !pick_window(ui, pick, &mut out)
+    {
+        s.pick = None;
+    }
     out
+}
+
+/// The levels in a file, one button each. False once it is to close.
+fn pick_window(ui: &egui::Ui, pick: &Pick, out: &mut Out) -> bool {
+    let mut open = true;
+    let modal = egui::Modal::new(egui::Id::unique("pick a level")).show(ui.ctx(), |ui| {
+        ui.set_width(360.0);
+        ui.heading("Which level?");
+        let file = pick.path.file_name().unwrap_or_default();
+        ui.label(format!(
+            "{} has {} levels.",
+            file.to_string_lossy(),
+            pick.names.len()
+        ));
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical()
+            .max_height(360.0)
+            .show(ui, |ui| {
+                for (i, name) in pick.names.iter().enumerate() {
+                    let size = egui::vec2(ui.available_width(), 24.0);
+                    if ui.add_sized(size, egui::Button::new(name)).clicked() {
+                        out.actions.push(Action::Pick(i));
+                    }
+                }
+            });
+        ui.add_space(8.0);
+        if ui.button("Cancel").clicked() {
+            open = false;
+        }
+    });
+    open && !modal.should_close()
 }
 
 /// How wide the bar between the views is, in points.
@@ -538,6 +594,7 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                     let file = [
                         ("New", "Ctrl+N", Action::New),
                         ("Open…", "Ctrl+O", Action::Open),
+                        ("Import Quake III level…", "", Action::Import),
                         ("Save", "Ctrl+S", Action::Save),
                         ("Save As…", "Ctrl+Shift+S", Action::SaveAs),
                         ("Export glTF…", "Ctrl+E", Action::Export),
@@ -601,9 +658,13 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                         ed.frame_pending = true;
                     }
                     let ceilings = ui.checkbox(&mut ed.hide_ceilings, "Hide ceilings");
+                    let blockers = ui.checkbox(&mut ed.hide_blockers, "Hide blockers");
                     let reach =
                         ui.checkbox(&mut ed.show_reach, "Show where the player can't reach");
-                    if nav.item(ui, ceilings).changed() | nav.item(ui, reach).changed() {
+                    let changed = nav.item(ui, ceilings).changed()
+                        | nav.item(ui, blockers).changed()
+                        | nav.item(ui, reach).changed();
+                    if changed {
                         ed.scene_version += 1;
                     }
                     let theme = ui.button("Theme…");
@@ -690,7 +751,7 @@ fn toolbar(ui: &mut egui::Ui, ed: &mut Editor) {
                     if ui.selectable_label(on, text).on_hover_text(t.hint()).clicked() {
                         ed.tool = t;
                     }
-                    if matches!(t, Tool::Select | Tool::Cut) {
+                    if matches!(t, Tool::Select | Tool::Cut | Tool::Curve | Tool::Teleporter) {
                         ui.separator();
                     }
                 }
@@ -1101,12 +1162,13 @@ fn level_properties(ui: &mut egui::Ui, ed: &mut Editor) {
         Piece::Room(r) => Some(if r.floor { r.w * r.d } else { 0.0 }),
         _ => None,
     });
-    ui.label(format!(
-        "{} pieces, {} rooms, {:.0} m² of room floor",
-        ed.level.pieces.len(),
-        rooms.clone().count(),
-        rooms.sum::<f32>()
-    ));
+    let mut size = format!("{} pieces", ed.level.pieces.len());
+    let n = rooms.clone().count();
+    if n > 0 {
+        let area = rooms.sum::<f32>();
+        size += &format!(", {n} rooms, {area:.0} m² of room floor");
+    }
+    ui.label(size);
     ui.add_space(8.0);
     ui.label(RichText::new("Select a piece to change it.").color(look.muted));
 }
@@ -1173,6 +1235,13 @@ fn field_label(key: &str) -> &str {
         "marker" => "Type",
         "room" => "Room",
         "author" => "Author",
+        "thick" => "Thickness",
+        "points" => "Corners",
+        "to_x" => "Goes to x (east)",
+        "to_y" => "Goes to y (up)",
+        "to_z" => "Goes to z (south)",
+        "seconds" => "One way takes (s)",
+        "wait" => "Waits (s)",
         other => other,
     }
 }
@@ -1221,7 +1290,10 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
         .show(ui, |ui| {
             for k in keys {
                 let v = &map[k];
-                if k == "kind" || k == "name" || k == "text" {
+                // How many points a row of a curve has is not for changing
+                // without the points.
+                let net = k == "width" && map.contains_key("points");
+                if k == "kind" || k == "name" || k == "text" || net {
                     continue;
                 }
                 ui.label(field_label(k));
@@ -1271,6 +1343,10 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
                                 set = Some((k.clone(), Value::from(t)));
                             }
                         }
+                    }
+                    Value::Array(list) => {
+                        ui.label(list.len().to_string())
+                            .on_hover_text("Drag the corners in the plan view.");
                     }
                     _ => {
                         ui.label(v.to_string());
@@ -1446,12 +1522,11 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     // The display: speed, time, room; a crosshair; messages.
     let st = play.state();
     let speed = Vec3::new(st.velocity.x, 0.0, st.velocity.z).length();
-    let room = play.room(&s.ed.level).unwrap_or("outside").to_string();
-    let mut lines = vec![
-        format!("{:.1} s", play.time),
-        format!("{speed:.1} m/s"),
-        room,
-    ];
+    let mut lines = vec![format!("{:.1} s", play.time), format!("{speed:.1} m/s")];
+    // Without rooms, everywhere is outside.
+    if s.ed.report.stats.rooms > 0 {
+        lines.push(play.room(&s.ed.level).unwrap_or("outside").to_string());
+    }
     if play.fly {
         lines.push("flying".into());
     }

@@ -47,6 +47,8 @@ pub struct SceneInput<'a> {
     pub selected: &'a [usize],
     /// Leave ceilings out (for views from above).
     pub hide_ceilings: bool,
+    /// Leave blockers out. The realistic look never shows them.
+    pub hide_blockers: bool,
     /// Extra lines: routes, trails, problem markers.
     pub lines: &'a [Line],
     /// Places to stand from the reach check ([`Report::cells`]) and the
@@ -58,6 +60,8 @@ pub struct SceneInput<'a> {
     pub backdrop: Backdrop,
     /// Sun, shadows, sky and surfaces instead of the flat drawing look.
     pub realistic: bool,
+    /// Leave the lifts out: play mode draws them where they are.
+    pub hide_lifts: bool,
 }
 
 /// Which way an image looks at the level.
@@ -142,6 +146,7 @@ pub fn render_image(
     level: &Level,
     report: Option<&Report>,
     view: &View,
+    hide_blockers: bool,
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
@@ -183,11 +188,13 @@ pub fn render_image(
             built: &built,
             selected: &[],
             hide_ceilings: !matches!(view, View::Eye { .. } | View::Camera(_)),
+            hide_blockers,
             lines: &lines,
             cells: report.map(|r| (r.cells.as_slice(), r.cell)),
             show_markers: true,
             backdrop: Backdrop::default(),
             realistic: false,
+            hide_lifts: false,
         },
     );
     let aspect = size.0 as f32 / size.1 as f32;
@@ -237,6 +244,9 @@ mod tests {
     use blockout_core::level::{
         Block, Dir, Marker, MarkerType, Opening, Piece, Preset, Ramp, Role, Room, Stairs,
     };
+
+    /// Some GPU drivers crash when devices open at the same time.
+    static GPU_TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     /// Two rooms joined by a door, a ramp, stairs onto a platform, cover and
     /// markers.
@@ -340,6 +350,7 @@ mod tests {
 
     #[test]
     fn a_level_renders_headless() {
+        let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = gpu::open() {
             eprintln!("no GPU, skipped: {e}");
             return;
@@ -348,7 +359,7 @@ mod tests {
         let report = blockout_core::check::check(&level);
         let out = std::env::var_os("BLOCKOUT_RENDER_SAMPLES").map(std::path::PathBuf::from);
         for (name, view) in [("iso", View::Iso), ("top", View::Top)] {
-            let px = render_image(&level, Some(&report), &view, 640, 400).unwrap();
+            let px = render_image(&level, Some(&report), &view, false, 640, 400).unwrap();
             assert_eq!(px.len(), 640 * 400 * 4);
             let first = &px[0..4];
             assert!(
@@ -364,9 +375,35 @@ mod tests {
             yaw_deg: 90.0,
             pitch_deg: -5.0,
         };
-        let px = render_image(&level, None, &eye, 320, 200).unwrap();
+        let px = render_image(&level, None, &eye, false, 320, 200).unwrap();
         if let Some(dir) = &out {
             save_png(&dir.join("sample-eye.png"), 320, 200, &px).unwrap();
         }
+    }
+
+    #[test]
+    fn a_hidden_blocker_leaves_the_picture_as_if_it_were_not_there() {
+        let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = gpu::open() {
+            eprintln!("no GPU, skipped: {e}");
+            return;
+        }
+        let mut level = sample();
+        let eye = View::Eye {
+            pos: Vec3::new(-4.0, 0.0, -3.0),
+            yaw_deg: 90.0,
+            pitch_deg: -5.0,
+        };
+        let draw = |level: &Level, hide| render_image(level, None, &eye, hide, 160, 100).unwrap();
+        let before = draw(&level, false);
+        level.pieces.push(Piece::Block(Block {
+            name: "clip".into(),
+            x: -2.0,
+            z: -3.0,
+            role: Role::Blocker,
+            ..Block::default()
+        }));
+        assert_ne!(draw(&level, false), before);
+        assert_eq!(draw(&level, true), before);
     }
 }

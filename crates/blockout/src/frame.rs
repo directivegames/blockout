@@ -2,9 +2,10 @@
 //! renderer) under them. Used by the window and by `--screenshot`, which
 //! draws into an image instead.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use blockout_core::quake;
 use blockout_core::settings::Settings;
 use blockout_render::{Backdrop, Line, Renderer, SceneInput, report_lines};
 use dg_ui::egui_theme::{Appearance, Themes};
@@ -15,7 +16,7 @@ use crate::editor::Editor;
 use crate::perf::Perf;
 use crate::play::Play;
 use crate::tree::Tree;
-use crate::ui::{self, Action, Session};
+use crate::ui::{self, Action, Pick, Session};
 
 pub struct Frame {
     pub ctx: egui::Context,
@@ -84,6 +85,7 @@ impl Frame {
                 look: (0.0, 0.0),
                 help: false,
                 ask: None,
+                pick: None,
                 themes: themes.in_status_bar(),
                 updates: None,
                 settings: Settings::default(),
@@ -123,6 +125,55 @@ impl Frame {
         let t = ed.orbit.target;
         let y = ed.floor_at(t.x, t.z, ed.orbit.eye().y.max(t.y + 2.0));
         (Vec3::new(t.x, y + 0.05, t.z), ed.orbit.yaw)
+    }
+
+    /// Opens a level file, or imports one of another game. With several
+    /// levels in it, the user picks one.
+    pub fn open_path(&mut self, path: PathBuf) {
+        if !quake::reads(&path) {
+            match Editor::open(&path) {
+                Ok(ed) => self.show(ed, format!("Opened {}", path.display())),
+                Err(e) => self.could_not_open(&path, &e),
+            }
+            return;
+        }
+        match quake::levels_in(&path) {
+            Ok(names) if names.len() > 1 => {
+                self.stop_play();
+                self.s.pick = Some(Pick { path, names });
+            }
+            Ok(_) => self.import(&path, None),
+            Err(e) => self.could_not_open(&path, &e),
+        }
+    }
+
+    fn import(&mut self, path: &Path, name: Option<&str>) {
+        match quake::import(path, name) {
+            Ok(got) => {
+                let n = got.level.pieces.len();
+                let mut text = format!("Imported {n} pieces.");
+                for note in got.notes {
+                    text += " ";
+                    text += &note;
+                }
+                let mut ed = Editor::unsaved(got.level);
+                // They cover the walls they lie on.
+                ed.hide_blockers = true;
+                self.show(ed, text);
+            }
+            Err(e) => self.could_not_open(path, &e),
+        }
+    }
+
+    fn show(&mut self, ed: Editor, text: String) {
+        self.stop_play();
+        self.s.ed = ed;
+        self.s.ed.say(text);
+    }
+
+    fn could_not_open(&mut self, path: &Path, e: &anyhow::Error) {
+        let text = format!("Could not open {}: {e:#}", path.display());
+        self.s.ed.say(text);
     }
 
     pub fn stop_play(&mut self) {
@@ -177,6 +228,13 @@ impl Frame {
                 Action::PlayFromStart => self.start_play(false),
                 Action::PlayFromCamera => self.start_play(true),
                 Action::StopPlay => self.stop_play(),
+                Action::Pick(i) => {
+                    if let Some(pick) = self.s.pick.take()
+                        && let Some(name) = pick.names.get(i)
+                    {
+                        self.import(&pick.path, Some(name));
+                    }
+                }
                 other => actions.push(other),
             }
         }
@@ -230,11 +288,13 @@ impl Frame {
                     built: &ed.built,
                     selected: &selected,
                     hide_ceilings: ed.hide_ceilings && !playing,
+                    hide_blockers: ed.hide_blockers,
                     lines: &lines,
                     cells,
                     show_markers: !playing,
                     backdrop,
                     realistic,
+                    hide_lifts: playing,
                 },
             );
         }
@@ -245,12 +305,10 @@ impl Frame {
             None => crate::view3d::camera(&self.s.ed.orbit),
         };
         let figure = self.s.play.as_ref().map(|p| p.figure(&camera));
-        // Without shadows there is nothing to show of a hidden body.
-        let figure = figure.filter(|(_, hidden)| realistic || !hidden);
         self.renderer.set_figure(
             device,
             queue,
-            figure.as_ref().map(|(tris, hidden)| (tris, *hidden)),
+            figure.as_ref().map(|(tris, seen)| (tris, *seen)),
         );
         let viewport = match out.view3d {
             Some(r) => [

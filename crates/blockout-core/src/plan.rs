@@ -15,8 +15,8 @@ use tiny_skia::{
 
 use crate::check::{Report, Severity};
 use crate::floor::Floors;
-use crate::geom::{Aabb, Shape, build, piece_bounds};
-use crate::level::{Dir, Level, MarkerType, Piece};
+use crate::geom::{Aabb, Shape, build, piece_bounds, ride};
+use crate::level::{Dir, Level, MarkerType, Piece, Role};
 
 /// What to draw.
 #[derive(Debug, Clone)]
@@ -31,6 +31,8 @@ pub struct PlanOptions<'a> {
     pub floor: Option<&'a str>,
     /// Write piece names.
     pub labels: bool,
+    /// Draw blockers.
+    pub blockers: bool,
     /// Check results to draw: reach, the route, numbered problems.
     pub report: Option<&'a Report>,
     /// Pieces to outline in blue.
@@ -47,12 +49,16 @@ impl Default for PlanOptions<'_> {
             cut: None,
             floor: None,
             labels: true,
+            blockers: true,
             report: None,
             highlight: &[],
             trails: &[],
         }
     }
 }
+
+/// With more pieces than this, only rooms and markers get their names.
+const MOST_NAMED: usize = 300;
 
 /// How the level maps onto the image.
 #[derive(Debug, Clone, Copy)]
@@ -204,6 +210,7 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
         .solids
         .iter()
         .filter(|s| opts.cut.is_none_or(|c| s.shape.bounds().min.y < c))
+        .filter(|s| opts.blockers || s.role != Role::Blocker)
         .filter(|s| floor.is_none_or(|f| floors.of_solid(level, s) == Some(f)))
         .collect();
     solids.sort_by(|a, b| a.shape.bounds().max.y.total_cmp(&b.shape.bounds().max.y));
@@ -241,11 +248,7 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
         if faded {
             c = c.map(|v| v * 0.5 + 0.5);
         }
-        let alpha = if s.role == crate::level::Role::Blocker {
-            0.35
-        } else {
-            1.0
-        };
+        let alpha = if s.role.see_through() { 0.35 } else { 1.0 };
         let outline = base.map(|v| v * 0.45);
         d.shape(&s.shape, c, alpha, outline);
     }
@@ -263,6 +266,19 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
                 [0.9, 0.15, 0.15, 0.35]
             };
             d.rect_world(p[0] - half, p[2] - half, p[0] + half, p[2] + half, col);
+        }
+    }
+
+    // Jump pads, teleporters and lifts, with the way they go.
+    for p in level.pieces.iter().filter(|p| piece_shown(p)) {
+        let Some(r) = ride(level, p) else { continue };
+        let [cr, cg, cb] = r.color;
+        let b = &r.from;
+        d.rect_world(b.min.x, b.min.z, b.max.x, b.max.z, [cr, cg, cb, 0.75]);
+        let way: Vec<(f32, f32)> = r.way.iter().map(|p| frame.px(p.x, p.z)).collect();
+        d.polyline(&way, [cr * 0.7, cg * 0.7, cb * 0.7, 0.9], 2.5);
+        if let Some(&(x, y)) = way.last() {
+            d.circle(x, y, 4.0, [cr * 0.7, cg * 0.7, cb * 0.7, 1.0]);
         }
     }
 
@@ -398,6 +414,8 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
                     d.label(cx, y + 16.0, &extra, 12.0, false);
                 }
                 Piece::Opening(_) => {}
+                // The names of very many pieces would hide the level.
+                p if !matches!(p, Piece::Marker(_)) && level.pieces.len() > MOST_NAMED => {}
                 Piece::Marker(m) => {
                     let rp = (level.player.radius.max(0.3) * frame.scale).max(6.0);
                     d.label(cx, cy + rp + 10.0, &m.name, 12.0, true);
@@ -596,6 +614,35 @@ impl Draw<'_> {
                 self.circle(cx, cy, r, [fill[0], fill[1], fill[2], alpha]);
                 self.circle_stroke(cx, cy, r, [line[0], line[1], line[2], 0.9], 1.0);
             }
+            Shape::Hull(ref h) => {
+                let pts: Vec<(f32, f32)> = h.outline.iter().map(|p| f.px(p.x, p.y)).collect();
+                self.polygon(&pts, [fill[0], fill[1], fill[2], alpha]);
+                for [a, b] in &h.edges {
+                    let (a, b) = (f.px(a.x, a.z), f.px(b.x, b.z));
+                    self.polyline(&[a, b], [line[0], line[1], line[2], 0.6], 1.0);
+                }
+            }
+        }
+    }
+
+    fn polygon(&mut self, pts: &[(f32, f32)], c: [f32; 4]) {
+        let Some((first, rest)) = pts.split_first() else {
+            return;
+        };
+        let mut path = PathBuilder::new();
+        path.move_to(first.0, first.1);
+        for p in rest {
+            path.line_to(p.0, p.1);
+        }
+        path.close();
+        if let Some(path) = path.finish() {
+            self.pm.fill_path(
+                &path,
+                &paint(c),
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -911,5 +958,34 @@ mod tests {
         assert_eq!(d.removed, vec!["y"]);
         assert_eq!(d.changed, vec!["x"]);
         assert!(diff_png(&a, &b, &PlanOptions::default()).is_ok());
+    }
+
+    #[test]
+    fn blockers_can_be_left_out_of_the_plan() {
+        let mut l = Level::new("t", Preset::Fps);
+        l.pieces.push(Piece::Room(Room {
+            name: "hall".into(),
+            ..Room::default()
+        }));
+        let without = plan_rgba(&l, &PlanOptions::default()).unwrap();
+        l.pieces.push(Piece::Block(crate::level::Block {
+            name: "clip".into(),
+            role: Role::Blocker,
+            ..Default::default()
+        }));
+        let bare = PlanOptions {
+            labels: false,
+            ..PlanOptions::default()
+        };
+        let hidden = PlanOptions {
+            blockers: false,
+            ..bare.clone()
+        };
+        assert_ne!(
+            plan_rgba(&l, &bare).unwrap().2,
+            plan_rgba(&l, &hidden).unwrap().2
+        );
+        l.pieces.pop();
+        assert_eq!(without.0, plan_rgba(&l, &hidden).unwrap().0);
     }
 }

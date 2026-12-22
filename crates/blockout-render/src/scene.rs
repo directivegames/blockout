@@ -1,7 +1,7 @@
 //! Turns a level into vertices on the CPU: lit faces, see-through faces,
 //! flat overlays and lines. The renderer uploads them as they are.
 
-use blockout_core::geom::{Aabb, Mesh, Part, Shape, piece_bounds};
+use blockout_core::geom::{Aabb, Mesh, Part, Shape, piece_bounds, ride};
 use blockout_core::level::{MarkerType, Piece, Role};
 use glam::Vec3;
 
@@ -41,6 +41,7 @@ fn material(role: Role, part: Part) -> [f32; 3] {
         (Role::Climb, _) => [0.42, 0.35, 0.0],
         (Role::Danger, _) => [0.6, 0.0, 0.9],
         (Role::Deco, _) => [0.35, 0.0, 0.0],
+        (Role::Water, _) => [0.08, 0.0, 0.0],
         _ => [0.7, 0.0, 0.0],
     }
 }
@@ -75,6 +76,18 @@ impl Tris {
         let mut mesh = Mesh::default();
         shape.mesh(&mut mesh);
         self.add_mesh(&mesh, color, grid, material);
+    }
+
+    pub fn append(&mut self, other: Tris) {
+        let base = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices);
+        self.indices.extend(other.indices.iter().map(|i| base + i));
+    }
+
+    /// A lift where it is now.
+    pub fn add_lift(&mut self, b: &Aabb) {
+        let m = material(Role::Floor, Part::Lift);
+        self.add_surface(&Shape::Box(*b), rgba(LIFT, 1.0), 1.0, m);
     }
 
     /// A flat quad, corners in order.
@@ -159,6 +172,9 @@ fn rgba(c: [f32; 3], a: f32) -> [f32; 4] {
     [r, g, b, a]
 }
 
+/// The colour of lifts, sRGB.
+const LIFT: [f32; 3] = [0.85, 0.74, 0.42];
+
 /// The selection colour, sRGB.
 pub const HIGHLIGHT: [f32; 3] = [0.2, 0.55, 1.0];
 
@@ -177,11 +193,21 @@ pub fn build(input: &SceneInput) -> Geometry {
         if input.hide_ceilings && s.part == Part::Ceiling {
             continue;
         }
-        let mut c = s.role.color();
+        let lift = s.part == Part::Lift;
+        if lift && input.hide_lifts {
+            continue;
+        }
+        let mut c = if lift { LIFT } else { s.role.color() };
         if selected(s.piece) {
             c = mix(c, HIGHLIGHT, 0.35);
         }
-        if s.role == Role::Blocker {
+        // The player does not see what they only bump into. One picked in the
+        // list shows even when blockers are hidden.
+        let hidden = input.realistic || input.hide_blockers && !selected(s.piece);
+        if s.role == Role::Blocker && hidden {
+            continue;
+        }
+        if s.role.see_through() {
             g.glass.add_shape(&s.shape, rgba(c, 0.35), 1.0);
         } else {
             let m = material(s.role, s.part);
@@ -191,6 +217,46 @@ pub fn build(input: &SceneInput) -> Geometry {
         if !input.realistic {
             for [a, b] in s.shape.edges() {
                 g.line(a, b, edge);
+            }
+        }
+    }
+
+    for piece in &level.pieces {
+        let Some(r) = ride(level, piece) else {
+            continue;
+        };
+        let glow = [0.5, 0.0, 0.8];
+        match piece {
+            Piece::JumpPad(_) => {
+                let c = rgba(r.color, 1.0);
+                // A plate at its bottom; the box itself is only a place.
+                let mut plate = r.from;
+                plate.max.y = plate.min.y + 0.06;
+                g.solid.add_surface(&Shape::Box(plate), c, 0.0, glow);
+            }
+            Piece::Teleporter(_) => {
+                g.glass
+                    .add_shape(&Shape::Box(r.from), rgba(r.color, 0.45), 0.0);
+            }
+            _ => {}
+        }
+        if !input.show_markers {
+            continue;
+        }
+        g.box_edges(&r.from, rgba(r.color, 1.0));
+        for w in r.way.windows(2) {
+            g.ribbon(w[0], w[1], 0.1, rgba(r.color, 0.8));
+        }
+        match piece {
+            Piece::Lift(_) => {
+                let by = r.to - r.from.center().with_y(r.from.min.y);
+                let end = Aabb::new(r.from.min + by, r.from.max + by);
+                g.box_edges(&end, rgba(r.color, 1.0));
+            }
+            _ => {
+                let spot = Aabb::new(r.to - Vec3::splat(0.12), r.to + Vec3::splat(0.12));
+                g.solid
+                    .add_shape(&Shape::Box(spot), rgba(r.color, 1.0), 0.0);
             }
         }
     }
