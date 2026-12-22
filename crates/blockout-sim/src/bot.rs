@@ -52,6 +52,10 @@ pub struct BotResult {
     /// Where it got nowhere and went back for another try.
     #[serde(default)]
     pub retries: Vec<[f32; 3]>,
+    /// The pieces that kept it from moving on, each time with the number of
+    /// points the trail had then.
+    #[serde(skip)]
+    pub blocked: Vec<(usize, usize)>,
     /// What happened, in one sentence.
     pub message: String,
 }
@@ -155,6 +159,7 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
     let mut last_progress = 0.0f32;
     let mut stall = 0.0f32;
     let retries = std::cell::RefCell::new(Vec::new());
+    let blocked = std::cell::RefCell::new(Vec::new());
     let result = |reached: usize,
                   t: f32,
                   trail: Vec<[f32; 3]>,
@@ -175,6 +180,7 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
             n => format!("{message} It got stuck on the way and needed {n} more tries."),
         },
         retries: retries.borrow().clone(),
+        blocked: blocked.take(),
     };
     let total = waypoints.len();
     let mut rides = 0;
@@ -328,7 +334,7 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
                 format!(
                     "Stuck at {} after reaching {next} of {total} points; the next is {:.1} m away.",
                     fmt(s.feet),
-                    dist
+                    d.length()
                 ),
             );
         }
@@ -542,6 +548,9 @@ pub fn play_route(level: &Level, start: Vec3, waypoints: &[Vec3], opts: &BotOpti
         };
         let s = *sim.step(FRAME, &input);
         t += FRAME;
+        if let Some(piece) = sim.blocked_by {
+            blocked.borrow_mut().push((trail.len(), piece));
+        }
         if t - last_sample >= 0.1 {
             trail.push(s.feet.to_array());
             last_sample = t;

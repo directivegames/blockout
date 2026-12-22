@@ -1030,8 +1030,9 @@ impl Bounce {
     }
 }
 
-/// Fills places without light, such as those under a wall, from the ones
-/// beside them.
+/// Fills places without light, such as those under a wall, from the darkest
+/// one beside them: the other side of that wall can be a brighter room, and
+/// its light must not come through.
 fn spread(places: &mut [Option<[f32; 4]>], wide: usize) {
     let high = places.len() / wide;
     if places.iter().all(Option::is_none) {
@@ -1042,19 +1043,17 @@ fn spread(places: &mut [Option<[f32; 4]>], wide: usize) {
         let mut found = Vec::new();
         empty.retain(|&i| {
             let (x, y) = (i % wide, i / wide);
-            let (mut sum, mut n) = (glam::Vec4::ZERO, 0.0);
+            let mut least: Option<glam::Vec4> = None;
             for y in y.saturating_sub(1)..(y + 2).min(high) {
                 for x in x.saturating_sub(1)..(x + 2).min(wide) {
                     if let Some(l) = places[y * wide + x] {
-                        sum += glam::Vec4::from(l);
-                        n += 1.0;
+                        let l = glam::Vec4::from(l);
+                        least = Some(least.map_or(l, |m| m.min(l)));
                     }
                 }
             }
-            if n > 0.0 {
-                found.push((i, (sum / n).to_array()));
-            }
-            n == 0.0
+            found.extend(least.map(|l| (i, l.to_array())));
+            least.is_none()
         });
         for (i, l) in found {
             places[i] = Some(l);
@@ -1495,5 +1494,37 @@ mod tests {
         assert!(baked.bounce.at(p).x > 0.01, "{:?}", baked.bounce.at(p));
         // Nothing comes through the wall.
         assert_eq!(baked.bounce.at(Vec3::new(-3.0, 1.0, 0.0)).x, 0.0);
+    }
+
+    #[test]
+    fn light_does_not_come_through_a_wall_along_the_floor_under_it() {
+        let mut l = Level::new("t", Preset::Fps);
+        l.pieces
+            .push(block("floor", [0.0, -1.0, 0.0], [40.0, 1.0, 40.0]));
+        l.pieces
+            .push(block("wall", [0.0, 0.0, 0.0], [0.25, 20.0, 40.0]));
+        l.pieces.push(Piece::Lamp(lamp([-1.5, 2.0, 0.0], 6.0)));
+        // One floor on both sides of the wall.
+        let faces = Faces {
+            positions: &[
+                [-4.0, 0.0, 4.0],
+                [4.0, 0.0, 4.0],
+                [4.0, 0.0, -4.0],
+                [-4.0, 0.0, -4.0],
+            ],
+            normals: &[[0.0, 1.0, 0.0]; 4],
+            indices: &[0, 1, 2, 0, 2, 3],
+        };
+        let b = lights(&l).bake(&[faces]);
+        let [a, c] = [0, 2].map(|i: usize| Vec2::from(b.corners[0][i].spot));
+        let size = Vec2::new(b.size[0] as f32, b.size[1] as f32);
+        let at = |x: f32| {
+            let p = ((a + (c - a) * Vec2::new((x + 4.0) / 8.0, 0.5)) * size).as_uvec2();
+            b.pixels[(p.y * b.size[0] + p.x) as usize][0]
+        };
+        assert!(at(-0.5) > 0.5, "{}", at(-0.5));
+        for x in [0.0, 0.13, 0.25, 0.5] {
+            assert!(at(x) < 0.02, "{} at {x}", at(x));
+        }
     }
 }

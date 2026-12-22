@@ -8,7 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::geom::SLAB;
-use crate::level::{Block, Brush, Cut, Dir, Lamp, Level, Piece, Role, Room, Stairs, Teleporter};
+use crate::level::{
+    Block, Brush, Cut, Dir, Lamp, Level, Opening, Piece, Role, Room, Stairs, Teleporter,
+};
 
 /// Pieces to add together. `kind` says which.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -18,6 +20,47 @@ pub enum Group {
     Railing(Railing),
     Torch(Torch),
     Portals(Portals),
+    Adjoin(Adjoin),
+}
+
+impl Group {
+    /// The name asked for. Its parts start with it.
+    pub fn name(&self) -> &str {
+        match self {
+            Group::Stairway(g) => &g.name,
+            Group::Railing(g) => &g.name,
+            Group::Torch(g) => &g.name,
+            Group::Portals(g) => &g.name,
+            Group::Adjoin(g) => &g.name,
+        }
+    }
+
+    /// Counts its place from the middle of the floor of `room`, at `by`.
+    pub(crate) fn put_in(&mut self, room: &str, by: [f32; 3]) {
+        let [x, y, z] = by;
+        match self {
+            Group::Stairway(g) => {
+                g.x += x;
+                g.y += y;
+                g.z += z;
+                g.to_y += y;
+            }
+            Group::Railing(g) => {
+                for p in &mut g.points {
+                    *p = [p[0] + x, p[1] + y, p[2] + z];
+                }
+            }
+            Group::Torch(g) => g.room = room.into(),
+            Group::Portals(g) => {
+                for p in [&mut g.a, &mut g.b] {
+                    if p.room.is_empty() {
+                        p.room = room.into();
+                    }
+                }
+            }
+            Group::Adjoin(g) => g.room = room.into(),
+        }
+    }
 }
 
 /// Stairs up to the next storey, with the hole through the ceiling and the
@@ -126,10 +169,57 @@ pub struct Portals {
     pub b: Portal,
 }
 
+/// A new room that shares a wall with another one, on the same height, with a
+/// door between them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Adjoin {
+    /// The name of the new room.
+    pub name: String,
+    /// The room it is built beside.
+    pub room: String,
+    /// The side of that room it is on.
+    pub side: Dir,
+    /// How far its middle is from the middle of that wall, toward east or
+    /// south.
+    pub offset: f32,
+    /// Size east-west.
+    pub w: f32,
+    /// Size north-south.
+    pub d: f32,
+    /// Wall height. 0: as the other room.
+    pub h: f32,
+    /// As the other room, if not given.
+    pub ceiling: Option<bool>,
+    /// How wide the door is. 0: no door.
+    pub door: f32,
+    pub door_height: f32,
+}
+
+impl Default for Adjoin {
+    fn default() -> Self {
+        let door = Opening::default();
+        Self {
+            name: String::new(),
+            room: String::new(),
+            side: Dir::East,
+            offset: 0.0,
+            w: 8.0,
+            d: 8.0,
+            h: 0.0,
+            ceiling: None,
+            door: door.width,
+            door_height: door.height,
+        }
+    }
+}
+
 /// One end of a pair of portals.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Portal {
+    /// A room to count x, y and z from: the middle of its floor.
+    pub room: String,
     pub x: f32,
     /// Height of the floor it stands on.
     pub y: f32,
@@ -141,6 +231,7 @@ pub struct Portal {
 impl Default for Portal {
     fn default() -> Self {
         Self {
+            room: String::new(),
             x: 0.0,
             y: 0.0,
             z: 0.0,
@@ -156,17 +247,13 @@ impl Group {
             Group::Railing(_) => "railing",
             Group::Torch(_) => "torch",
             Group::Portals(_) => "portals",
+            Group::Adjoin(_) => "adjoin",
         }
     }
 
     /// The pieces, named after the group.
     pub fn pieces(&self, level: &Level) -> Result<Vec<Piece>> {
-        let name = match self {
-            Group::Stairway(g) => &g.name,
-            Group::Railing(g) => &g.name,
-            Group::Torch(g) => &g.name,
-            Group::Portals(g) => &g.name,
-        };
+        let name = self.name();
         // Free for every piece of the group.
         let taken = |n: &str| {
             level.pieces.iter().any(|p| {
@@ -180,13 +267,14 @@ impl Group {
                 .find(|n| !taken(n))
                 .expect("there is always another number")
         } else {
-            name.clone()
+            name.to_string()
         };
         match self {
             Group::Stairway(g) => g.pieces(level, &name),
             Group::Railing(g) => g.pieces(&name),
             Group::Torch(g) => g.pieces(level, &name),
-            Group::Portals(g) => g.pieces(&name),
+            Group::Portals(g) => g.pieces(level, &name),
+            Group::Adjoin(g) => g.pieces(level, &name),
         }
     }
 }
@@ -422,8 +510,103 @@ impl Torch {
     }
 }
 
+impl Portal {
+    fn placed(&self, level: &Level, name: &str) -> Result<Self> {
+        let mut out = self.clone();
+        if !self.room.is_empty() {
+            let Some(r) = level.room(&self.room) else {
+                bail!("{name}: no room is named {:?}", self.room);
+            };
+            out.x += r.x;
+            out.y += r.y;
+            out.z += r.z;
+        }
+        Ok(out)
+    }
+}
+
+impl Adjoin {
+    fn pieces(&self, level: &Level, name: &str) -> Result<Vec<Piece>> {
+        let Some(r) = level.room(&self.room) else {
+            bail!(
+                "{name}: no room is named {:?}: room is the one to build it beside",
+                self.room
+            );
+        };
+        // Along the shared wall and out from it: half sizes and places.
+        let along_x = self.side.along_z();
+        let (here, there) = match along_x {
+            true => (r.w / 2.0, self.w / 2.0),
+            false => (r.d / 2.0, self.d / 2.0),
+        };
+        let deep = match along_x {
+            true => (r.d + self.d) / 2.0,
+            false => (r.w + self.w) / 2.0,
+        };
+        // The stretch of wall that both rooms have.
+        let from = (-here).max(self.offset - there);
+        let to = here.min(self.offset + there);
+        let need = self.door + r.wall * 2.0;
+        if to - from < need.max(0.1) {
+            bail!(
+                "{name}: it shares only {:.2} m of the {} wall of {}, and the door needs {need:.2}: \
+                 use a smaller offset",
+                (to - from).max(0.0),
+                self.side.name(),
+                r.name
+            );
+        }
+        let along = if along_x { Vec3::X } else { Vec3::Z };
+        let at = Vec3::new(r.x, r.y, r.z) + toward(self.side) * deep + along * self.offset;
+        let h = if self.h > 0.0 { self.h } else { r.h };
+        let room = Room {
+            name: name.into(),
+            x: at.x,
+            y: at.y,
+            z: at.z,
+            w: self.w,
+            d: self.d,
+            h,
+            ceiling: self.ceiling.unwrap_or(r.ceiling),
+            ..Room::default()
+        };
+        for other in level.pieces.iter().filter_map(|p| match p {
+            Piece::Room(o) if o.name != r.name && o.walls => Some(o),
+            _ => None,
+        }) {
+            let over = |a: f32, wa: f32, b: f32, wb: f32| (wa + wb) / 2.0 - (a - b).abs();
+            let (x, z) = (
+                over(room.x, room.w, other.x, other.w),
+                over(room.z, room.d, other.z, other.d),
+            );
+            let high = (room.y + h).min(other.y + other.h) - room.y.max(other.y);
+            if x > 0.05 && z > 0.05 && high > 0.05 {
+                bail!(
+                    "{name}: there it runs {:.2} m into {}: change its size, offset or side",
+                    x.min(z),
+                    other.name
+                );
+            }
+        }
+        let mut out = vec![Piece::Room(room)];
+        if self.door > 0.0 {
+            out.push(Piece::Opening(Opening {
+                name: format!("{name}_door"),
+                room: r.name.clone(),
+                side: self.side,
+                offset: (from + to) / 2.0,
+                width: self.door,
+                height: self.door_height,
+                ..Opening::default()
+            }));
+        }
+        Ok(tidy(out))
+    }
+}
+
 impl Portals {
-    fn pieces(&self, name: &str) -> Result<Vec<Piece>> {
+    fn pieces(&self, level: &Level, name: &str) -> Result<Vec<Piece>> {
+        let (a, b) = (self.a.placed(level, name)?, self.b.placed(level, name)?);
         let one = |end: &str, here: &Portal, there: &Portal| {
             let t = Teleporter::default();
             let (w, d) = match here.front.along_z() {
@@ -447,10 +630,7 @@ impl Portals {
                 ..t
             })
         };
-        Ok(tidy(vec![
-            one("a", &self.a, &self.b),
-            one("b", &self.b, &self.a),
-        ]))
+        Ok(tidy(vec![one("a", &a, &b), one("b", &b, &a)]))
     }
 }
 
@@ -601,5 +781,39 @@ mod tests {
         let torch = r#"{"kind":"torch","room":"up"}"#;
         assert_eq!(build(&mut l, torch), ["torch_1", "torch_1_light"]);
         assert_eq!(build(&mut l, torch), ["torch_2", "torch_2_light"]);
+    }
+
+    #[test]
+    fn a_room_beside_another_shares_its_wall_and_has_a_door() {
+        let mut l = Level::new("t", crate::level::Preset::Fps);
+        let all = r#"[{"op":"add","piece":{"kind":"room","name":"hall","x":3,"y":4,"w":10,"d":8,"h":3,"ceiling":true}},
+            {"op":"build","group":{"kind":"adjoin","name":"vault","room":"hall","side":"east","w":6,"d":4,"offset":3}},
+            {"op":"add","in":"vault","piece":{"kind":"marker","marker":"goal","name":"goal","x":1}},
+            {"op":"add","in":"hall","piece":{"kind":"marker","marker":"start","name":"start","x":-3}}]"#;
+        apply_all(&mut l, &parse(all).unwrap()).unwrap();
+        let v = l.room("vault").unwrap();
+        assert_eq!((v.x, v.y, v.z, v.h, v.ceiling), (11.0, 4.0, 3.0, 3.0, true));
+        let goal = l.markers().find(|m| m.name == "goal").unwrap();
+        assert_eq!((goal.x, goal.y, goal.z), (12.0, 4.0, 3.0));
+        let r = check(&l);
+        assert_eq!(r.errors(), 0, "{:?}", r.problems);
+        assert!(r.route.is_some());
+        let again = r#"{"op":"build","group":{"kind":"adjoin","name":"b","room":"hall","side":"east","w":6,"d":4}}"#;
+        let err = apply_all(&mut l, &parse(again).unwrap()).unwrap_err();
+        assert!(format!("{err:#}").contains("into vault"), "{err:#}");
+        let far = r#"{"op":"build","group":{"kind":"adjoin","name":"b","room":"hall","side":"north","w":4,"d":4,"offset":7}}"#;
+        let err = apply_all(&mut l, &parse(far).unwrap()).unwrap_err();
+        assert!(format!("{err:#}").contains("smaller offset"), "{err:#}");
+    }
+
+    #[test]
+    fn portals_stand_in_the_rooms_they_name() {
+        let mut l = Level::new("t", crate::level::Preset::Fps);
+        let all = r#"[{"op":"add","piece":{"kind":"room","name":"a"}},
+            {"op":"add","piece":{"kind":"room","name":"b","x":30,"y":5}},
+            {"op":"build","group":{"kind":"portals","name":"p","a":{"room":"a"},"b":{"room":"b","x":2}}}]"#;
+        apply_all(&mut l, &parse(all).unwrap()).unwrap();
+        let at = |n: &str| l.pieces[l.find(n).unwrap()].position().unwrap();
+        assert_eq!((at("p_a"), at("p_b")), ([0.0, 0.0, 0.0], [32.0, 5.0, 0.0]));
     }
 }

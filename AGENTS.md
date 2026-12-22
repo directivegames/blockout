@@ -9,7 +9,8 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
 - `crates/blockout-core`: no UI and no GPU.
   - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
   - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
-  - `group.rs`: ready-made groups of pieces (stairway, railing, torch, portals), added by the `build` command.
+  - `checkpoint.rs`: copies of a level file to go back to, and undo for changes from outside the app, in `.checkpoints` beside the file.
+  - `group.rs`: ready-made groups of pieces (stairway, railing, torch, portals, a room beside another), added by the `build` command.
   - `floor.rs`: the floors (storeys) of a level, and which one a piece is on.
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out. `hull.rs`: free-form solids and curved sheets.
   - `quake.rs`: levels of Quake III Arena turned into ours. `quake/bsp.rs`, `quake/map.rs` and `quake/zip.rs` read the files, and `quake/look.rs` the game's materials.

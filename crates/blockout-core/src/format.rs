@@ -32,6 +32,23 @@ pub fn format_help(names: &[&str]) -> Result<String> {
         return Ok(out);
     }
     for name in names {
+        // What holds others is answered with the names of those.
+        let of = match *name {
+            "piece" | "pieces" => "Pieces",
+            "group" | "groups" => "Groups",
+            "command" | "commands" => "Commands",
+            _ => "-",
+        };
+        let kinds: Vec<&Entry> = all.iter().filter(|e| e.of.starts_with(of)).collect();
+        if let Some(first) = kinds.first() {
+            let kinds: Vec<&str> = kinds.iter().map(|e| e.name.as_str()).collect();
+            out += &format!(
+                "{}: {}. Look one up by its name.\n\n",
+                first.of,
+                kinds.join(", ")
+            );
+            continue;
+        }
         let found: Vec<&Entry> = all.iter().filter(|e| e.name == *name).collect();
         if found.is_empty() {
             let known: Vec<&str> = all.iter().map(|e| e.name.as_str()).collect();

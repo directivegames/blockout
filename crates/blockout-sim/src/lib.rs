@@ -10,6 +10,8 @@ mod bot;
 
 pub use bot::{BotOptions, BotResult, play_route};
 
+use std::collections::HashMap;
+
 use blockout_core::geom::{Aabb, Part, Shape};
 use blockout_core::level::{JumpPad, Lift, Piece, Teleporter};
 use blockout_core::{Level, Player, Role, build};
@@ -108,6 +110,10 @@ pub struct Sim {
     last_ride: Option<(usize, u32)>,
     /// The jump pad that threw the player, while still touching it.
     on_pad: Option<usize>,
+    /// The piece each collider is of.
+    pieces: HashMap<ColliderHandle, usize>,
+    /// The piece that kept the player from moving on in the last tick.
+    blocked_by: Option<usize>,
 }
 
 /// A lift and its collider.
@@ -149,6 +155,7 @@ impl Sim {
         let mut colliders = ColliderSet::new();
         let mut lifts = Vec::new();
         let mut water = Vec::new();
+        let mut pieces = HashMap::new();
         for solid in &built.solids {
             if solid.role == Role::Water {
                 water.push(solid.shape.clone());
@@ -190,6 +197,7 @@ impl Sim {
             };
             if let Some(builder) = builder {
                 let collider = colliders.insert(builder.user_data(data).build());
+                pieces.insert(collider, solid.piece);
                 if solid.part == Part::Lift
                     && let Piece::Lift(lift) = &level.pieces[solid.piece]
                 {
@@ -262,6 +270,8 @@ impl Sim {
             turned: None,
             last_ride: None,
             on_pad: None,
+            pieces,
+            blocked_by: None,
         }
     }
 
@@ -305,13 +315,18 @@ impl Sim {
         }
     }
 
-    /// Moves the player for `dt` seconds of input.
+    /// Moves the player for `dt` seconds of input, or until it touches danger.
     pub fn step(&mut self, dt: f32, input: &MoveInput) -> &PlayerState {
         self.accumulator += dt.clamp(0.0, 0.1);
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
             self.before = self.state.feet;
             self.tick(input);
+            if self.state.in_danger {
+                // Tell of it before the player can jump off again.
+                self.accumulator %= STEP;
+                break;
+            }
         }
         &self.state
     }
@@ -700,11 +715,22 @@ impl Sim {
             // the floor every other step.
             controller.snap_to_ground = None;
         }
+        let mut hits = Vec::new();
         let moved = {
             let qp = self.queries();
-            controller.move_shape(dt, &qp, shape.as_ref(), &pose, to_r(desired), |_| {})
+            controller.move_shape(dt, &qp, shape.as_ref(), &pose, to_r(desired), |c| {
+                hits.push((c.handle, c.hit.normal1.y));
+            })
         };
         let applied = from_r(moved.translation);
+        // Sliding along a wall or up a step is no obstacle.
+        let (want, got) = (desired.with_y(0.0).length(), applied.with_y(0.0).length());
+        let held = want > 1e-4 && got < want * 0.6;
+        let bumped = vy > 0.0 && applied.y < desired.y * 0.5;
+        self.blocked_by = hits
+            .iter()
+            .filter(|(_, up)| (held && up.abs() < 0.6) || (bumped && up.abs() > 0.6))
+            .find_map(|(c, _)| self.pieces.get(c).copied());
         s.feet += applied;
         s.grounded = moved.grounded && vy <= 0.0 && self.held_up(s.feet, height);
         if vy > 0.0 && applied.y < desired.y * 0.5 {
@@ -1367,5 +1393,33 @@ mod tests {
         // In the open it is straight down.
         let open = sim.drop_spot(Vec3::new(0.0, 0.0, -3.0)).unwrap();
         assert_eq!((open.x, open.z), (0.0, -3.0));
+    }
+
+    #[test]
+    fn a_long_fall_onto_danger_hurts_at_the_first_touch() {
+        for high in [3.0, 8.0, 12.6, 20.0] {
+            let mut level = floor_level();
+            level
+                .pieces
+                .push(block("lava", [0.0; 3], [18.0, 1.0, 18.0], Role::Danger));
+            let mut sim = Sim::new(&level);
+            sim.spawn(Vec3::new(0.0, high, 0.0));
+            let jump = MoveInput {
+                jump: true,
+                ..MoveInput::default()
+            };
+            let mut top = f32::INFINITY;
+            for i in 0..300 {
+                // Jump is held only once the fall has begun.
+                let input = if i < 20 { MoveInput::default() } else { jump };
+                let s = *sim.step(1.0 / 60.0, &input);
+                assert!(s.feet.y <= top, "from {high} m it jumped off the lava");
+                top = s.feet.y;
+                if s.in_danger {
+                    break;
+                }
+            }
+            assert!(sim.state().in_danger, "from {high} m");
+        }
     }
 }

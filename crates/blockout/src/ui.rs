@@ -1760,5 +1760,11 @@ fn drop_note(ed: &mut Editor, feet: Vec3, time: f32) {
         author: "playtest".into(),
     });
     ed.seal();
-    ed.run("Drop note", vec![Command::Add { piece }]);
+    ed.run(
+        "Drop note",
+        vec![Command::Add {
+            piece,
+            inside: None,
+        }],
+    );
 }

@@ -15,6 +15,7 @@
 //! - [`gltf`]: export for game engines and Blender.
 
 pub mod check;
+pub mod checkpoint;
 pub mod command;
 pub mod describe;
 pub mod floor;

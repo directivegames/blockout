@@ -17,11 +17,20 @@ Better checks that say why and what to do, soft lamp shadows, and a much easier 
 - Ready-made groups for the command line and AI agents: a stairway with its hole and rails, a railing or bars, a torch with its lamp, and a pair of portals (the `build` command). `clear` empties a level, so a whole level can be replaced in one step.
 - `blockout-cli render --light` draws a level as play mode shows it, with the light of lamps. `--view "at:x,y,z>x,y,z"` looks from any point toward another, without a marker.
 - `blockout-cli play --from` starts at any marker or point. `--to` draws the way of the runs that failed, and a run tells how long the checks expected it to take.
+- Changes can be tried without saving them: `describe`, `check`, `render` and `play` take commands to do to a copy first (`--try`, or `try` for AI agents). Agents can also test an idea in a small level that has no file.
+- Checkpoints: `blockout-cli checkpoint` and AI agents keep a level under a name, go back to it, and undo the last edits. They lie in a folder `.checkpoints` beside the level.
+- A run that gets stuck or loses time says where, for how long and which piece was in its way.
+- Commands can place things in a room, counted from the middle of its floor (`in`), and build a room beside another one with a door between them (`adjoin`). An edit by an AI agent can play the new level in the same call.
+- `blockout-cli describe --names` and `--near` show single pieces with all their fields. `check` says where the jumps of a route are.
+- AI agents get the plan of every floor, or a view into every room, in one call. `--view room:<name>` looks into a room from its best corner. Agents can also send a file of commands, and long answers are shorter.
 - `blockout-cli format` explains the level format in words, or only the pieces you name. AI agents get this instead of a long schema.
 
 ### Changes
 
 - The shadows of lamps have soft edges, and lit walls and floors throw a little light back into them. They were black blots with ragged edges. Working out the light takes longer in large levels.
+- The route goes around a rail or a low wall instead of over it, if there is a way around.
+- The checks count every problem, also those that are listed as "more like these". A room that is dark but for one corner is named, too.
+- `blockout-cli play --to` lists only the runs to look at one by one, and gives the times of the others.
 - A list of edits that fails names every command that is wrong, not only the first.
 - A bridge or gallery level with a storey belongs to that storey, in the tree and in its plan. The ceiling of a tall room no longer hides the plan of the storey above. Plans say where teleporters, lifts and jump pads from other storeys come out.
 
@@ -32,6 +41,10 @@ Better checks that say why and what to do, soft lamp shadows, and a much easier 
 - The player no longer hangs in the air beside a railing or a ledge.
 - The computer player jumps over danger from low ledges, gets over high railings into a stairwell, and says when it needed more than one try.
 - Light close to a lamp fades softly. It was a flat disc with a hard edge.
+- Light no longer leaks through a wall into the corner of the room behind it.
+- A player who falls onto lava can no longer jump off it unharmed.
+- A crate or table under a low ceiling is no trap: the checks know that players step off it.
+- An option of `blockout-cli` without its value is an error. It was ignored.
 - The edges of things behind a wall no longer show through it.
 - A window that looks into a tall room of another storey says so in `describe`. It said "outside".
 

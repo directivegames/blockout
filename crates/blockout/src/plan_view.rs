@@ -869,7 +869,10 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
     ed.seal();
     if ed.run(
         &format!("Add {}", piece.kind()),
-        vec![Command::Add { piece }],
+        vec![Command::Add {
+            piece,
+            inside: None,
+        }],
     ) {
         ed.tool = Tool::Select;
     }
@@ -925,7 +928,10 @@ fn create_point(ed: &mut Editor, tool: Tool, w: V2) {
     ed.seal();
     if ed.run(
         &format!("Add {}", piece.kind()),
-        vec![Command::Add { piece }],
+        vec![Command::Add {
+            piece,
+            inside: None,
+        }],
     ) {
         ed.tool = Tool::Select;
     }

@@ -166,6 +166,29 @@ pub struct Picture<'a> {
 
 /// Draws one picture of `level` without a window: RGBA8 rows, packed.
 pub fn render_image(level: &Level, view: &View, how: &Picture) -> Result<Vec<u8>, String> {
+    let mut all = render_images(level, std::slice::from_ref(view), how)?;
+    Ok(all.remove(0))
+}
+
+/// Draws one picture for each of `views`, all of the same size. Faster than
+/// one by one: the light of lamps is worked out once.
+pub fn render_images(level: &Level, views: &[View], how: &Picture) -> Result<Vec<Vec<u8>>, String> {
+    let gpu = gpu::open()?;
+    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, IMAGE_FORMAT);
+    // With ceilings and without.
+    let mut lit = [None, None];
+    let draw = |view| draw_image(level, view, how, &gpu, &mut renderer, &mut lit);
+    views.iter().map(draw).collect()
+}
+
+fn draw_image(
+    level: &Level,
+    view: &View,
+    how: &Picture,
+    gpu: &gpu::Gpu,
+    renderer: &mut Renderer,
+    lit: &mut [Option<Lit>; 2],
+) -> Result<Vec<u8>, String> {
     let Picture {
         width,
         height,
@@ -184,7 +207,6 @@ pub fn render_image(level: &Level, view: &View, how: &Picture) -> Result<Vec<u8>
         }
         _ => level,
     };
-    let gpu = gpu::open()?;
     let size = (width.max(1), height.max(1));
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("image"),
@@ -208,8 +230,10 @@ pub fn render_image(level: &Level, view: &View, how: &Picture) -> Result<Vec<u8>
         ceilings: !hide_ceilings,
         lifts: true,
     };
-    let lit = (light && gives_light(level)).then(|| light_shown(level, &built, pictures, shown));
-    let mut renderer = Renderer::new(&gpu.device, &gpu.queue, IMAGE_FORMAT);
+    let lit = &mut lit[usize::from(hide_ceilings)];
+    if light && gives_light(level) && lit.is_none() {
+        *lit = Some(light_shown(level, &built, pictures, shown));
+    }
     renderer.set_scene(
         &gpu.device,
         &gpu.queue,

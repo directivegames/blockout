@@ -17,10 +17,21 @@ use crate::material::Material;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Add a piece. A missing name is made from its kind (`room_1`).
-    Add { piece: Piece },
+    /// With `in`, the name of a room, its place is counted from the middle of
+    /// that room's floor: `x` 2 is 2 m east of it, and `y` 0 on the floor.
+    Add {
+        piece: Piece,
+        #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+        inside: Option<String>,
+    },
     /// Add a ready-made group of pieces: a stairway with its hole and rails, a
-    /// railing, a torch with its lamp, or two portals.
-    Build { group: Group },
+    /// railing, a torch with its lamp, two portals, or a room beside another
+    /// one with a door between them. `in` works as for `add`.
+    Build {
+        group: Group,
+        #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+        inside: Option<String>,
+    },
     /// Delete every piece, floor and material. The title and the player's
     /// sizes stay. With `add` commands after it, a whole level is replaced
     /// in one step, or left as it was when one of them fails.
@@ -101,8 +112,8 @@ impl Command {
     /// A short description for the undo list.
     pub fn label(&self) -> String {
         match self {
-            Command::Add { piece } => format!("Add {}", piece.kind()),
-            Command::Build { group } => format!("Add {}", group.kind()),
+            Command::Add { piece, .. } => format!("Add {}", piece.kind()),
+            Command::Build { group, .. } => format!("Add {}", group.kind()),
             Command::Clear => "Delete everything".into(),
             Command::Set { name, .. } => format!("Change {name}"),
             Command::Move { names, .. } => format!("Move {}", list(names)),
@@ -118,6 +129,14 @@ impl Command {
             Command::RemoveMaterial { name } => format!("Remove material {name}"),
         }
     }
+}
+
+/// The middle of the floor of a room.
+fn middle(level: &Level, room: &str) -> Result<[f32; 3]> {
+    let Some(r) = level.room(room) else {
+        bail!("in: no room is named {room:?}");
+    };
+    Ok([r.x, r.y, r.z])
 }
 
 fn list(names: &[String]) -> String {
@@ -252,8 +271,16 @@ fn floor_index(level: &Level, name: &str) -> Result<(Floors, usize)> {
 fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
     let mut out = Applied::default();
     match command {
-        Command::Add { piece } => {
+        Command::Add { piece, inside } => {
             let mut piece = piece.clone();
+            if let Some(name) = inside {
+                let by = middle(level, name)?;
+                match &mut piece {
+                    Piece::Opening(o) if o.room.is_empty() => o.room = name.clone(),
+                    Piece::Opening(_) => {}
+                    p => p.translate(by),
+                }
+            }
             if piece.name().is_empty() {
                 let base = match &piece {
                     Piece::Opening(o) => format!("{}_{}_door", o.room, o.side.name()),
@@ -271,9 +298,14 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
             out.created.push(piece.name().to_string());
             level.pieces.push(piece);
         }
-        Command::Build { group } => {
+        Command::Build { group, inside } => {
+            let mut group = group.clone();
+            if let Some(name) = inside {
+                group.put_in(name, middle(level, name)?);
+            }
             for piece in group.pieces(level)? {
-                out.merge(apply_inner(level, &Command::Add { piece })?);
+                let inside = None;
+                out.merge(apply_inner(level, &Command::Add { piece, inside })?);
             }
         }
         Command::Clear => {

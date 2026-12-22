@@ -47,6 +47,13 @@ pub struct Problem {
     pub at: Option<[f32; 3]>,
     /// The pieces it is about.
     pub pieces: Vec<String>,
+    /// How many problems alike this one stands for.
+    #[serde(default = "one")]
+    pub count: usize,
+}
+
+fn one() -> usize {
+    1
 }
 
 /// The way from the player start to the goal.
@@ -60,6 +67,9 @@ pub struct Route {
     pub seconds: f32,
     /// How many jumps it takes.
     pub jumps: u32,
+    /// Where each jump starts.
+    #[serde(default)]
+    pub jumps_from: Vec<[f32; 3]>,
     /// How many jump pads, teleporters and lifts it takes.
     #[serde(default)]
     pub rides: u32,
@@ -124,7 +134,8 @@ impl Report {
     }
 
     fn count(&self, s: Severity) -> usize {
-        self.problems.iter().filter(|p| p.severity == s).count()
+        let of = self.problems.iter().filter(|p| p.severity == s);
+        of.map(|p| p.count).sum()
     }
 }
 
@@ -135,6 +146,13 @@ const MAX_JUMP_DROP: f32 = 6.0;
 
 /// Runs every check.
 pub fn check(level: &Level) -> Report {
+    let mut report = check_each(level);
+    fold(&mut report.problems);
+    report
+}
+
+/// The same, with every problem on its own, however many are alike.
+pub fn check_each(level: &Level) -> Report {
     let built = build(level);
     let mut report = Report {
         stats: Stats {
@@ -149,7 +167,6 @@ pub fn check(level: &Level) -> Report {
     advice::dark_rooms(level, &built, &mut report.problems);
     reach(level, &built, &mut report);
     report.problems.sort_by_key(|p| p.severity);
-    fold(&mut report.problems);
     report
 }
 
@@ -157,7 +174,7 @@ pub fn check(level: &Level) -> Report {
 const MOST_ALIKE: usize = 20;
 
 /// Lists the first few of very many alike, and counts the others in one.
-fn fold(problems: &mut Vec<Problem>) {
+pub fn fold(problems: &mut Vec<Problem>) {
     let mut kinds: Vec<(String, Severity)> = Vec::new();
     for p in problems.iter() {
         let kind = (p.check.clone(), p.severity);
@@ -192,7 +209,7 @@ fn fold(problems: &mut Vec<Problem>) {
                 names.push(n);
             }
         }
-        let more = problem(
+        let mut more = problem(
             severity,
             &check,
             format!(
@@ -203,6 +220,7 @@ fn fold(problems: &mut Vec<Problem>) {
             None,
             &names,
         );
+        more.count = rest.len();
         kept.insert(last, more);
         *problems = kept;
     }
@@ -221,6 +239,7 @@ fn problem(
         message,
         at: at.map(|v| v.to_array()),
         pieces: pieces.iter().map(|s| s.to_string()).collect(),
+        count: 1,
     }
 }
 
@@ -913,14 +932,26 @@ fn graph(level: &Level, f: &Field) -> Graph {
                 continue;
             }
             if !arc_clear(f, level, na, nb, hop) {
+                // Under a low ceiling the player steps off instead.
+                if steps_off(f, p, na, nb, hop) {
+                    let link = Link {
+                        to: b,
+                        cost: hop.d / p.walk + (2.0 * (na.y - nb.y) / p.gravity).sqrt(),
+                        via: Via::Walk,
+                    };
+                    out.push((a, link));
+                }
                 continue;
             }
             // Players go around danger rather than over it, if they can.
-            let risk = if over_danger(f, na, nb, p.height) {
-                3.0
-            } else {
-                0.0
-            };
+            let mut risk = 0.0;
+            if over_danger(f, na, nb, p.height) {
+                risk += 3.0;
+            }
+            // Around a rail, too, rather than over it.
+            if over_something(f, na, nb, hop, p) {
+                risk += 3.0;
+            }
             let link = Link {
                 to: b,
                 cost: hop.d / p.run + 2.0 * p.jump_speed() / p.gravity + risk,
@@ -1390,6 +1421,26 @@ fn arc_clear(f: &Field, level: &Level, a: &Node, b: &Node, hop: &Hop) -> bool {
         })
 }
 
+/// The player walks over the edge at `a` and lands at `b`, right below: no
+/// farther than its body needs to get past the edge.
+fn steps_off(f: &Field, p: &Player, a: &Node, b: &Node, hop: &Hop) -> bool {
+    if a.y - b.y <= p.step || a.y - b.y > MAX_DROP || hop.d > p.radius * 2.0 + f.cell {
+        return false;
+    }
+    let (sx, sz) = hop.side;
+    let sides = [(0, 0), (sx, sz), (-sx, -sz)];
+    let free = |dx: isize, dz: isize, from: f32| {
+        sides.iter().all(|(x, z)| {
+            let (ix, iz) = (a.ix as isize + dx + x, a.iz as isize + dz + z);
+            !f.blocked(ix, iz, from, a.y + p.height * 0.9)
+        })
+    };
+    hop.path
+        .iter()
+        .all(|&(dx, dz, _)| free(dx, dz, a.y + p.step))
+        && free(hop.dx, hop.dz, b.y + p.step)
+}
+
 /// There is room for a body to fall from the height `from` down to `b`,
 /// right over it or a little farther out from the edge.
 fn fall_clear(f: &Field, b: &Node, from: f32, body: &[(isize, isize)], p: &Player) -> bool {
@@ -1784,6 +1835,16 @@ fn reach(level: &Level, built: &Built, report: &mut Report) {
 }
 
 /// The straight way between two nodes crosses something that kills.
+/// Something that is too high to step on stands in the way of a jump, which
+/// goes over it.
+fn over_something(f: &Field, a: &Node, b: &Node, hop: &Hop, p: &Player) -> bool {
+    let high = a.y.max(b.y) + p.step;
+    hop.path.iter().any(|&(dx, dz, _)| {
+        let (ix, iz) = (a.ix as isize + dx, a.iz as isize + dz);
+        f.blocked(ix, iz, high, a.y + p.jump)
+    })
+}
+
 fn over_danger(f: &Field, a: &Node, b: &Node, height: f32) -> bool {
     if f.dangers.is_empty() {
         return false;
@@ -1813,6 +1874,7 @@ fn route(from: &[Came], pos: &dyn Fn(u32) -> Vec3, start: u32, goal: u32, p: &Pl
     let mut length = 0.0;
     let mut seconds = 0.0;
     let (mut jumps, mut rides) = (0, 0);
+    let mut jumps_from = Vec::new();
     for w in path.windows(2) {
         let (a, b) = (pos(w[0].0), pos(w[1].0));
         let d = a.distance(b);
@@ -1821,6 +1883,7 @@ fn route(from: &[Came], pos: &dyn Fn(u32) -> Vec3, start: u32, goal: u32, p: &Pl
             Via::Walk => seconds += d / p.walk,
             Via::Jump => {
                 jumps += 1;
+                jumps_from.push(a.to_array());
                 seconds += d / p.run;
             }
             Via::Ride => {
@@ -1850,6 +1913,7 @@ fn route(from: &[Came], pos: &dyn Fn(u32) -> Vec3, start: u32, goal: u32, p: &Pl
         length,
         seconds,
         jumps,
+        jumps_from,
         rides,
         through: Vec::new(),
     }
@@ -2335,6 +2399,65 @@ mod tests {
             l.pieces
                 .push(marker("goal", MarkerType::Goal, 0.0, 0.0, -4.0));
             assert_eq!(reach_errors(&l).len(), 1, "wall at {z}");
+        }
+    }
+
+    #[test]
+    fn a_route_goes_around_a_rail_and_says_where_it_jumps() {
+        let mut l = Level::new("t", Preset::Fps);
+        let all = r#"[{"op":"add","piece":{"kind":"room","name":"hall","w":12,"d":10}},
+            {"op":"add","piece":{"kind":"marker","marker":"start","x":-3}},
+            {"op":"add","piece":{"kind":"marker","marker":"goal","x":3}},
+            {"op":"add","piece":{"kind":"block","name":"rail","w":0.1,"d":6,"h":1,"role":"wall"}}]"#;
+        crate::command::apply_all(&mut l, &crate::command::parse(all).unwrap()).unwrap();
+        let r = check(&l).route.unwrap();
+        assert_eq!(r.jumps, 0, "around it is a few steps more: {r:?}");
+        // From wall to wall there is no way around.
+        let wide = r#"{"op":"set","name":"rail","fields":{"d":10}}"#;
+        crate::command::apply_all(&mut l, &crate::command::parse(wide).unwrap()).unwrap();
+        let r = check(&l).route.unwrap();
+        assert_eq!((r.jumps, r.jumps_from.len()), (1, 1), "{r:?}");
+        assert!(
+            r.jumps_from[0][0] < 0.0 && r.jumps_from[0][0] > -3.0,
+            "{r:?}"
+        );
+    }
+
+    #[test]
+    fn many_problems_alike_are_folded_but_all_counted() {
+        let mut l = Level::new("t", Preset::Fps);
+        l.pieces.push(Piece::Room(Room {
+            name: "hall".into(),
+            w: 60.0,
+            ..Room::default()
+        }));
+        for i in 0..25 {
+            l.pieces.push(Piece::Block(Block {
+                name: format!("b{i}"),
+                x: i as f32 * 2.0 - 25.0,
+                y: 20.0,
+                ..Block::default()
+            }));
+        }
+        let floating = |r: &Report| r.problems.iter().filter(|p| p.check == "floating").count();
+        let (short, long) = (check(&l), check_each(&l));
+        assert_eq!((floating(&short), floating(&long)), (4, 25));
+        assert_eq!(short.warnings(), long.warnings());
+    }
+
+    #[test]
+    fn a_crate_under_a_low_ceiling_is_no_trap() {
+        for x in [0.0, 0.1, 0.2] {
+            let mut l = Level::new("t", Preset::Fps);
+            let all = format!(
+                r#"[{{"op":"add","piece":{{"kind":"room","name":"r","w":8,"d":8,"h":3.6,"ceiling":true}}}},
+                {{"op":"add","piece":{{"kind":"marker","marker":"start","x":-3,"z":3}}}},
+                {{"op":"add","piece":{{"kind":"marker","marker":"goal","x":3,"z":3}}}},
+                {{"op":"add","piece":{{"kind":"block","name":"crate","x":{x},"z":-0.6,"w":1.6,"d":1.2,"h":1}}}}]"#
+            );
+            crate::command::apply_all(&mut l, &crate::command::parse(&all).unwrap()).unwrap();
+            let r = check(&l);
+            assert!(r.problems.is_empty(), "at {x}: {:?}", r.problems);
         }
     }
 }

@@ -459,8 +459,9 @@ impl Map<'_> {
                     "route",
                     format!(
                         "The way to the goal falls {far:.1} m from {na} onto {nb}{danger}. If \
-                         players should not have to, give them another way down, or a rail to \
-                         keep them off."
+                         players should not have to, give them another way down, or a rail \
+                         higher than their jump of {:.2} m to keep them off.",
+                        self.level.player.jump
                     ),
                     Some(b),
                     &[na, nb],
@@ -754,7 +755,7 @@ pub(super) fn storeys(level: &Level, out: &mut Vec<Problem>) {
     }
 }
 
-/// Rooms that no lamp and no daylight gets to, in a level with lamps.
+/// Rooms that little or no light of lamps or day gets to, in a level with lamps.
 pub(super) fn dark_rooms(level: &Level, built: &Built, out: &mut Vec<Problem>) {
     let closed: Vec<&Room> = rooms(level).filter(|r| r.ceiling).collect();
     if closed.is_empty() || !gives_light(level) {
@@ -766,22 +767,32 @@ pub(super) fn dark_rooms(level: &Level, built: &Built, out: &mut Vec<Problem>) {
         r.max(g).max(b) < 0.06 && sky < 0.05
     };
     for r in closed {
-        let mut looks = (0..9).map(|i| {
+        let looks = (0..9).map(|i| {
             let part = |k: i32| (k - 1) as f32 * 0.35;
-            Vec3::new(
-                r.x + part(i % 3) * r.w,
-                r.y + 1.2f32.min(r.h * 0.5),
-                r.z + part(i / 3) * r.d,
-            )
+            let (x, z) = (r.x + part(i % 3) * r.w, r.z + part(i / 3) * r.d);
+            // Over lava or water that fills the bottom, or a crate.
+            let tops = built.solids.iter().filter_map(|s| s.shape.top_at(x, z));
+            let tops = tops.filter(|y| (r.y..r.y + r.h * 0.7).contains(y));
+            let floor = tops.fold(r.y, f32::max);
+            Vec3::new(x, floor + 1.2f32.min((r.y + r.h - floor) * 0.5), z)
         });
-        if looks.all(dark) {
+        // A dark corner is no problem, a room with one lit corner is.
+        let n = looks.filter(|p| dark(*p)).count();
+        if n >= 6 {
             out.push(problem(
                 Severity::Info,
                 "light",
-                format!(
-                    "{} is dark in play mode: no light of a lamp gets there. Add a lamp.",
-                    r.name
-                ),
+                match n {
+                    9 => format!(
+                        "{} is dark in play mode: no light of a lamp gets there. Add a lamp.",
+                        r.name
+                    ),
+                    _ => format!(
+                        "{} is mostly dark in play mode: {n} of 9 places in it get no light. Add \
+                         a lamp, or more power.",
+                        r.name
+                    ),
+                },
                 Some(Vec3::new(r.x, r.y, r.z)),
                 &[&r.name],
             ));
@@ -973,5 +984,19 @@ mod tests {
         );
         assert_eq!(r.route.unwrap().through, ["west", "mid", "east"]);
         assert_eq!(r.other_route.unwrap().through, ["west", "hallway", "east"]);
+    }
+
+    #[test]
+    fn a_lit_room_with_deep_lava_is_not_called_dark() {
+        let r = hall(
+            r#"{"op":"add","piece":{"kind":"room","name":"pit","x":30,"w":8,"d":8,"h":6,"ceiling":true}},
+            {"op":"add","piece":{"kind":"lamp","name":"l","x":30,"y":3,"power":25}},
+            {"op":"add","piece":{"kind":"block","name":"lava","x":30,"w":7.6,"d":7.6,"h":1.4,"role":"danger"}}"#,
+        );
+        assert!(
+            !of(&r, "light").iter().any(|m| m.contains("pit")),
+            "{:?}",
+            r.problems
+        );
     }
 }

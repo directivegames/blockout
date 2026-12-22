@@ -135,17 +135,20 @@ When another program changes the open file (the command line, an AI agent, a tex
 | --- | --- |
 | `new <file> [--preset fps\|third_person\|platformer\|arena]` | start a level |
 | `edit <file> [commands.json \| --cmd '<json>'] [--dry-run]` | change it (see `format` for the commands) and say what the checks think of the change |
-| `describe <file>` | the level in words: rooms, doors, what is where |
+| `checkpoint <file> [list \| save [<name>] \| restore <name> \| undo]` | keep the level to go back to, go back, or take back the last change made by `edit`, `new` or `restore`. The copies are in a folder `.checkpoints` beside the file, which git leaves out |
+| `describe <file> [--names <name,name>] [--near <piece \| x,y,z> [--radius <m>]]` | the level in words: rooms, doors, what is where. With `--names` or `--near`, only those pieces, with all their fields |
 | `check <file> [--json]` | the problems, numbered, and the route; fails (exit code 1) on errors |
-| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>\|at:<x,y,z>x,y,z>] [--floor <name>] [--light] [--no-materials]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it. `at:` looks from one point toward another, and `--light` shows it as play mode does |
+| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>\|room:<name>\|at:<x,y,z>x,y,z>] [--floor <name>] [--light] [--no-materials]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it. `room:` looks into a room from its best corner, `at:` looks from one point toward another, and `--light` shows it as play mode does |
 | `diff <old> <new> --out d.png` | what changed, drawn on the map |
-| `play <file> [--route r.json] [--from <marker \| x,y,z>] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish |
+| `play <file> [--route r.json] [--from <marker \| x,y,z>] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish. When it gets stuck or loses time, it says where and which piece was in its way |
 | `play <file> --to <marker,marker\|all>` | one run from the start to each of these markers; fails if one is not reached |
 | `import <file \| folder> --out <file \| folder> [--map <name>] [--force]` | turn levels of Quake III Arena into level files: one, or all in a `.pk3` or a folder |
 | `export <file> --out level.glb` | glTF for game engines |
 | `format [<name,name>]` | the file format and the edit commands in words, or only of these: `room`, `stairway`, `set`... |
 | `schema` | the same as JSON Schema, for programs |
 | `mcp` | serve all of the above to AI agents (see below) |
+
+`describe`, `check`, `render` and `play` take `--try '<json>'` (or `--try commands.json`): edit commands done to a copy first. You see what they would do, and the file stays as it is.
 
 ## Using it with AI agents
 
@@ -155,7 +158,7 @@ When another program changes the open file (the command line, an AI agent, a tex
 claude mcp add blockout -- "$env:LOCALAPPDATA\Programs\blockout\blockout-cli.exe" mcp
 ```
 
-The agent can then create a level, edit it, check it, look at it from any angle (it gets the pictures), play it, and see what changed since it started. Common groups, such as stairs with their hole and rails, or a torch with its lamp, take one command. With the app open on the same file, you watch the agent work and can step in, or undo what it did.
+The agent can then create a level, edit it, check it, look at it from any angle (it gets the pictures), play it, and see what changed since it started. It places things by naming a room instead of working out coordinates, builds rooms beside rooms, and gets the checks and a test run back with each edit. It can try a change without saving it, look at every floor or every room in one call, keep checkpoints to go back to, and undo its last edits. Common groups, such as stairs with their hole and rails, or a torch with its lamp, take one command. With the app open on the same file, you watch the agent work and can step in, or undo what it did.
 
 ## Licence
 

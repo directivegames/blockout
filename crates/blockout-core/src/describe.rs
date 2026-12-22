@@ -3,6 +3,8 @@
 
 use std::fmt::Write as _;
 
+use glam::Vec3;
+
 use crate::check::Report;
 use crate::floor::Floors;
 use crate::geom::{piece_bounds, ride};
@@ -10,6 +12,38 @@ use crate::level::{Dir, Level, Opening, Piece, Room};
 
 /// At most this many of the pieces that are not rooms or markers are listed.
 const MOST_LISTED: usize = 80;
+
+/// The pieces named, and those within `radius` of a point, nearest first, each
+/// as a line of JSON with the fields that a command can set. The openings of
+/// a room named come along.
+pub fn pieces(level: &Level, names: &[&str], near: Option<(Vec3, f32)>) -> Vec<String> {
+    let mut found: Vec<(f32, &Piece)> = Vec::new();
+    for p in &level.pieces {
+        let of = match p {
+            Piece::Opening(o) => o.room.as_str(),
+            _ => "",
+        };
+        if names.contains(&p.name()) || names.contains(&of) {
+            found.push((-1.0, p));
+        } else if let Some((at, radius)) = near
+            && let Some(b) = piece_bounds(level, p)
+        {
+            let far = at.clamp(b.min, b.max).distance(at);
+            if far <= radius {
+                found.push((far, p));
+            }
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let line = |(far, p): (f32, &Piece)| {
+        let json = serde_json::to_string(p).unwrap_or_default();
+        match far > 0.0 {
+            true => format!("{far:.1} m away: {json}"),
+            false => json,
+        }
+    };
+    found.into_iter().map(line).collect()
+}
 
 /// The level in a few lines of plain text. With `report`, the check results
 /// are added at the end.
