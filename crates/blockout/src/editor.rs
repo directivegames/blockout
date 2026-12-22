@@ -30,6 +30,7 @@ pub enum Tool {
     JumpPad,
     Teleporter,
     Marker(MarkerType),
+    Lamp,
     Note,
 }
 
@@ -56,6 +57,7 @@ impl Tool {
             Tool::Marker(MarkerType::Enemy) => "Enemy",
             Tool::Marker(MarkerType::Pickup) => "Pickup",
             Tool::Marker(MarkerType::Camera) => "Camera",
+            Tool::Lamp => "Lamp",
             Tool::Note => "Note",
         }
     }
@@ -92,6 +94,7 @@ impl Tool {
                 "Another place a player can appear. Click where it goes."
             }
             Tool::Opening => "Click on a room's wall in the plan view to cut a door.",
+            Tool::Lamp => "Click where it hangs. Play mode shows its light.",
             Tool::Pillar | Tool::Marker(_) | Tool::Note => "Click where it goes.",
         }
     }
@@ -794,7 +797,7 @@ impl Editor {
             }
             let mut area = b.size().x * b.size().z;
             match piece {
-                Piece::Marker(_) | Piece::Note(_) => area *= 0.01,
+                Piece::Marker(_) | Piece::Lamp(_) | Piece::Note(_) => area *= 0.01,
                 Piece::Opening(_) => area *= 0.05,
                 Piece::Room(r) => {
                     // A room is picked on its walls or empty floor only.
@@ -819,6 +822,7 @@ impl Editor {
             if !matches!(
                 piece,
                 Piece::Marker(_)
+                    | Piece::Lamp(_)
                     | Piece::Note(_)
                     | Piece::Opening(_)
                     | Piece::JumpPad(_)
@@ -837,10 +841,10 @@ impl Editor {
     }
 }
 
-/// Whether the checks would say the same about both. Notes, names of the
+/// Whether the checks would say the same about both. Notes, lamps, names of the
 /// level and its floors, and the grid do not matter to them.
 fn same_to_checks(a: &Level, b: &Level) -> bool {
-    let checked = |p: &&Piece| !matches!(p, Piece::Note(_));
+    let checked = |p: &&Piece| !matches!(p, Piece::Note(_) | Piece::Lamp(_));
     let pieces = a.pieces.iter().filter(checked);
     a.player == b.player && pieces.eq(b.pieces.iter().filter(checked))
 }

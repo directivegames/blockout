@@ -7,6 +7,7 @@ use blockout_core::check::strips;
 use blockout_core::geom::{Aabb, Mesh, Part, Shape, piece_bounds, ride};
 use blockout_core::hull::curve_sheet;
 use blockout_core::level::{MarkerType, Piece, Role};
+use blockout_core::light::{Baked, Faces, Lights};
 use blockout_core::material::{by_name, dress};
 use glam::Vec3;
 
@@ -26,15 +27,26 @@ pub struct Vertex {
     pub material: [f32; 3],
     /// Where it is on the picture of its material, if it has one.
     pub uv: [f32; 2],
+    /// The light of lamps, and how much of the sky it sees.
+    pub light: [f32; 4],
+    /// Where that is in the picture of the light instead, from 0 on.
+    pub spot: [f32; 2],
 }
 
-pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+/// No lamps, under the open sky.
+pub const OPEN: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+/// Not in the picture of the light.
+const NOWHERE: [f32; 2] = [-1.0; 2];
+
+pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Float32x3,
     2 => Float32x4,
     3 => Float32,
     4 => Float32x3,
     5 => Float32x2,
+    6 => Float32x4,
+    7 => Float32x2,
 ];
 
 /// A plain, dull surface.
@@ -72,6 +84,8 @@ impl Tris {
                 grid,
                 material,
                 uv: [0.0; 2],
+                light: OPEN,
+                spot: NOWHERE,
             });
         }
         self.indices.extend(mesh.indices.iter().map(|i| base + i));
@@ -102,6 +116,13 @@ impl Tris {
         self.indices.extend(other.indices.iter().map(|i| base + i));
     }
 
+    /// Puts all of it in the same light.
+    pub fn light(&mut self, light: [f32; 4]) {
+        for v in &mut self.vertices {
+            v.light = light;
+        }
+    }
+
     /// A lift where it is now.
     pub fn add_lift(&mut self, b: &Aabb) {
         let m = material(Role::Floor, Part::Lift);
@@ -120,6 +141,8 @@ impl Tris {
                 grid: 0.0,
                 material: MATTE,
                 uv: [0.0; 2],
+                light: OPEN,
+                spot: NOWHERE,
             });
         }
         self.indices
@@ -152,6 +175,8 @@ impl Geometry {
                 grid: 0.0,
                 material: MATTE,
                 uv: [0.0; 2],
+                light: OPEN,
+                spot: NOWHERE,
             });
         }
     }
@@ -204,8 +229,63 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
 }
 
+impl Geometry {
+    /// The faces that lamps light, always in the same order.
+    fn lit(&mut self) -> impl Iterator<Item = &mut Tris> {
+        std::iter::once(&mut self.solid).chain(self.pictures.values_mut())
+    }
+
+    /// Works out the light on it.
+    pub fn bake(&self, lights: &Lights) -> Baked {
+        let all: Vec<&Tris> = std::iter::once(&self.solid)
+            .chain(self.pictures.values())
+            .collect();
+        let corners: Vec<_> = all
+            .iter()
+            .map(|t| {
+                let positions: Vec<_> = t.vertices.iter().map(|v| v.pos).collect();
+                let normals: Vec<_> = t.vertices.iter().map(|v| v.normal).collect();
+                (positions, normals)
+            })
+            .collect();
+        let faces: Vec<Faces> = all
+            .iter()
+            .zip(&corners)
+            .map(|(t, (positions, normals))| Faces {
+                positions,
+                normals,
+                indices: &t.indices,
+            })
+            .collect();
+        lights.bake(&faces)
+    }
+
+    /// Puts light on it that was worked out for the same shapes. Gives
+    /// false, and does nothing, when it is for others.
+    fn put_light(&mut self, light: &Baked) -> bool {
+        let sizes = light.corners.iter().map(Vec::len);
+        if !self.lit().map(|t| t.vertices.len()).eq(sizes) {
+            return false;
+        }
+        for (t, corners) in self.lit().zip(&light.corners) {
+            for (v, c) in t.vertices.iter_mut().zip(corners) {
+                (v.light, v.spot) = (c.light, c.spot);
+            }
+        }
+        true
+    }
+}
+
 /// Builds the geometry for `input`.
 pub fn build(input: &SceneInput) -> Geometry {
+    let mut g = shapes(input);
+    if let Some(light) = input.light {
+        g.put_light(light);
+    }
+    g
+}
+
+fn shapes(input: &SceneInput) -> Geometry {
     let mut g = Geometry::default();
     let level = input.level;
     let selected = |piece: usize| input.selected.contains(&piece);
@@ -361,6 +441,24 @@ pub fn build(input: &SceneInput) -> Geometry {
                         g.line(a, b, edge);
                     }
                 }
+                Piece::Lamp(l) => {
+                    let at = Vec3::new(l.x, l.y, l.z);
+                    let c = rgba(l.color, 1.0);
+                    // A gem in the colour of its light.
+                    let r = 0.16;
+                    let around = [Vec3::X, Vec3::NEG_Z, Vec3::NEG_X, Vec3::Z].map(|v| at + v * r);
+                    let mut mesh = Mesh::default();
+                    for i in 0..4 {
+                        let (a, b) = (around[i], around[(i + 1) % 4]);
+                        mesh.tri([a, b, at + Vec3::Y * r]);
+                        mesh.tri([b, a, at - Vec3::Y * r]);
+                        g.line(a, b, edge);
+                    }
+                    g.solid.add_mesh(&mesh, c, 0.0, [0.8, 0.0, 1.0]);
+                    if l.beam > 0.0 {
+                        g.line(at, at + l.direction() * 1.2, c);
+                    }
+                }
                 Piece::Note(n) => {
                     let base = Vec3::new(n.x, n.y, n.z);
                     let stick = Aabb::new(
@@ -435,6 +533,8 @@ pub fn build(input: &SceneInput) -> Geometry {
             grid: 1.0,
             material: MATTE,
             uv: [0.0; 2],
+            light: OPEN,
+            spot: NOWHERE,
         });
     }
     g.glass

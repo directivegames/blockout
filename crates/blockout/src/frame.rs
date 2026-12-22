@@ -3,16 +3,18 @@
 //! draws into an image instead.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use blockout_core::quake;
 use blockout_core::settings::Settings;
-use blockout_render::{Backdrop, Line, Renderer, SceneInput, report_lines};
+use blockout_render::{Backdrop, Line, Lit, Renderer, SceneInput, report_lines};
 use dg_ui::egui_theme::{Appearance, Themes};
 use dg_ui::egui_theme_button::ThemeButton;
 use glam::Vec3;
 
 use crate::editor::Editor;
+use crate::lamps::Lamps;
 use crate::perf::Perf;
 use crate::play::Play;
 use crate::tree::Tree;
@@ -25,6 +27,9 @@ pub struct Frame {
     pub s: Session,
     /// What the 3D scene was last built from.
     built_for: Option<(u64, bool, bool, bool, bool, Backdrop)>,
+    lamps: Lamps,
+    /// The light in the 3D view now.
+    pub lit: Option<Arc<Lit>>,
     started: Instant,
 }
 
@@ -84,6 +89,7 @@ impl Frame {
                 play: None,
                 look: (0.0, 0.0),
                 mouse_free: false,
+                lighting: false,
                 help: false,
                 ask: None,
                 pick: None,
@@ -96,6 +102,8 @@ impl Frame {
                 tree: Tree::default(),
             },
             built_for: None,
+            lamps: Lamps::default(),
+            lit: None,
             started: Instant::now(),
         }
     }
@@ -179,6 +187,13 @@ impl Frame {
         self.s.ed.say(text);
     }
 
+    /// Waits for the light of the lamps, for pictures and tests.
+    pub fn finish_light(&mut self) {
+        if self.lamps.finish() {
+            self.built_for = None;
+        }
+    }
+
     pub fn stop_play(&mut self) {
         if let Some(play) = self.s.play.take() {
             let ed = &mut self.s.ed;
@@ -255,6 +270,9 @@ impl Frame {
         let version = self.s.ed.scene_version;
         let trails = self.s.settings.show_trails;
         let key = (version, playing, realistic, materials, trails, backdrop);
+        if self.lamps.poll() {
+            self.built_for = None;
+        }
         if self.built_for != Some(key) {
             self.built_for = Some(key);
             let ed = &self.s.ed;
@@ -286,6 +304,11 @@ impl Frame {
             // Old reach colours would lie on floors that have moved away.
             let cells = (ed.show_reach && !playing && !ed.checks_old)
                 .then_some((ed.report.cells.as_slice(), ed.report.cell));
+            let pictures = materials.then_some(&ed.pictures);
+            self.lit = match realistic {
+                true => self.lamps.get(&ed.level, &ed.built, pictures),
+                false => None,
+            };
             self.renderer.set_scene(
                 device,
                 queue,
@@ -301,7 +324,8 @@ impl Frame {
                     backdrop,
                     realistic,
                     hide_lifts: playing,
-                    pictures: materials.then_some(&ed.pictures),
+                    pictures,
+                    light: self.lit.as_ref().map(|l| &l.baked),
                 },
             );
         }
@@ -311,7 +335,12 @@ impl Frame {
             Some(p) => p.camera(&self.s.ed.level),
             None => crate::view3d::camera(&self.s.ed.orbit),
         };
-        let figure = self.s.play.as_ref().map(|p| p.figure(&camera));
+        let mut figure = self.s.play.as_ref().map(|p| p.figure(&camera));
+        self.s.lighting = realistic && self.lamps.working();
+        if let (Some((tris, _)), Some(lit), Some(p)) = (&mut figure, &self.lit, &self.s.play) {
+            let middle = p.state().feet + Vec3::Y * self.s.ed.level.player.height / 2.0;
+            tris.light(self.lamps.on_player(lit, middle));
+        }
         self.renderer.set_figure(
             device,
             queue,

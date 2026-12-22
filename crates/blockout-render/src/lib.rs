@@ -22,7 +22,8 @@ pub use renderer::{Backdrop, Renderer, SAMPLE_COUNT};
 use blockout_core::check::Report;
 use blockout_core::geom::{Aabb, Built, build};
 use blockout_core::level::Level;
-use blockout_core::material::Pictures;
+use blockout_core::light::{Baked, Lights};
+use blockout_core::material::{Material, Pictures};
 use glam::Vec3;
 
 /// A line to draw over the level: a route, a play trail, a problem marker.
@@ -67,6 +68,9 @@ pub struct SceneInput<'a> {
     /// Where the pictures of materials are. `None` draws every piece in the
     /// colour of its role.
     pub pictures: Option<&'a Pictures>,
+    /// The light of lamps, from [`light_level`] for the same level, in the
+    /// realistic look.
+    pub light: Option<&'a Baked>,
 }
 
 /// Which way an image looks at the level.
@@ -203,6 +207,7 @@ pub fn render_image(
             realistic: false,
             hide_lifts: false,
             pictures,
+            light: None,
         },
     );
     let aspect = size.0 as f32 / size.1 as f32;
@@ -219,6 +224,40 @@ pub fn render_image(
     );
     gpu.queue.submit(Some(encoder.finish()));
     readback::read(&gpu.device, &gpu.queue, &texture, size)
+}
+
+/// The light of a level's lamps, worked out for play mode.
+pub struct Lit {
+    pub baked: Baked,
+    /// To ask for the light on what moves.
+    pub lights: Lights,
+}
+
+/// Works out the light in `level` as play mode draws it, with the materials
+/// from `pictures` or in plain colours. Takes from a moment to some seconds.
+pub fn light_level(level: &Level, built: &Built, pictures: Option<&Pictures>) -> Lit {
+    let none = Pictures::default();
+    let color = |m: &Material| textures::light_color(pictures.unwrap_or(&none), m);
+    let lights = Lights::new(level, built, color);
+    let geometry = scene::build(&SceneInput {
+        level,
+        built,
+        selected: &[],
+        hide_ceilings: false,
+        hide_blockers: true,
+        lines: &[],
+        cells: None,
+        show_markers: false,
+        backdrop: Backdrop::default(),
+        realistic: true,
+        hide_lifts: true,
+        pictures,
+        light: None,
+    });
+    Lit {
+        baked: geometry.bake(&lights),
+        lights,
+    }
 }
 
 /// `level` without the markers standing where a player at `pos` is.
@@ -250,7 +289,7 @@ pub fn save_png(
 mod tests {
     use super::*;
     use blockout_core::level::{
-        Block, Dir, Marker, MarkerType, Opening, Piece, Preset, Ramp, Role, Room, Stairs,
+        Block, Dir, Lamp, Marker, MarkerType, Opening, Piece, Preset, Ramp, Role, Room, Stairs,
     };
 
     /// Some GPU drivers crash when devices open at the same time.
@@ -472,5 +511,97 @@ mod tests {
         assert!(red(&level, Some(&pictures)) > 60);
         assert!(red(&level, None) < 30, "materials are off");
         assert!(red(&wear("lost"), Some(&pictures)) < 60);
+    }
+
+    /// A room without a window, with the player inside it in play mode.
+    fn draw_dark_room(gpu: &gpu::Gpu, level: &Level, lit: Option<&Lit>) -> f32 {
+        let size = (160, 100);
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: size.0,
+                height: size.1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: IMAGE_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let built = build(level);
+        let mut renderer = Renderer::new(&gpu.device, &gpu.queue, IMAGE_FORMAT);
+        renderer.set_scene(
+            &gpu.device,
+            &gpu.queue,
+            &SceneInput {
+                level,
+                built: &built,
+                selected: &[],
+                hide_ceilings: false,
+                hide_blockers: true,
+                lines: &[],
+                cells: None,
+                show_markers: false,
+                backdrop: Backdrop::default(),
+                realistic: true,
+                hide_lifts: false,
+                pictures: None,
+                light: lit.map(|l| &l.baked),
+            },
+        );
+        let eye = View::Eye {
+            pos: Vec3::new(0.0, 0.0, 4.0),
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+        };
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        renderer.render(
+            &gpu.device,
+            &gpu.queue,
+            &mut encoder,
+            &texture.create_view(&Default::default()),
+            size,
+            [0.0, 0.0, size.0 as f32, size.1 as f32],
+            &camera_for(&eye, level, &built, 1.6),
+        );
+        gpu.queue.submit(Some(encoder.finish()));
+        let px = readback::read(&gpu.device, &gpu.queue, &texture, size).unwrap();
+        let sum: f32 = px.chunks(4).map(|p| f32::from(p[0])).sum();
+        sum / (size.0 * size.1) as f32
+    }
+
+    #[test]
+    fn a_lamp_lights_a_room_without_windows_and_a_wall_keeps_it_out() {
+        let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let gpu = match gpu::open() {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                eprintln!("no GPU, skipped: {e}");
+                return;
+            }
+        };
+        let room = |lamp_x: f32| {
+            let mut l = Level::new("t", Preset::Fps);
+            l.pieces.push(Piece::Room(Room {
+                name: "cellar".into(),
+                w: 10.0,
+                d: 10.0,
+                ceiling: true,
+                ..Room::default()
+            }));
+            l.pieces.push(Piece::Lamp(Lamp {
+                name: "bulb".into(),
+                x: lamp_x,
+                y: 2.0,
+                ..Lamp::default()
+            }));
+            let lit = light_level(&l, &build(&l), None);
+            draw_dark_room(&gpu, &l, Some(&lit))
+        };
+        let (inside, outside) = (room(0.0), room(20.0));
+        assert!(inside > outside * 1.5, "{inside} and {outside}");
+        assert!(outside > 1.0, "never quite dark: {outside}");
     }
 }

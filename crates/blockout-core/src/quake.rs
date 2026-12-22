@@ -29,8 +29,8 @@ use crate::floor::Floor;
 use crate::geom::{Aabb, Built, build, piece_bounds, ray_shape};
 use crate::hull::Hull;
 use crate::level::{
-    Block, Brush, Curve, JumpPad, Level, Lift, Marker, MarkerType, Piece, Player, Preset, Role,
-    Teleporter,
+    Block, Brush, Curve, JumpPad, Lamp, Level, Lift, Marker, MarkerType, Piece, Player, Preset,
+    Role, Teleporter,
 };
 use crate::material::{See, Skin};
 use look::{Look, Shelf};
@@ -824,6 +824,12 @@ fn convert(raw: &Raw, name: &str, looks: &Looks) -> Result<Imported> {
                         .or_default() += 1;
                 }
             }
+            "light" => {
+                if let Some(mut l) = lamp(e, &named) {
+                    l.name = names.next("lamp");
+                    level.pieces.push(Piece::Lamp(l));
+                }
+            }
             "misc_model" | "misc_gamemodel" => {
                 *left_out.entry("3D models").or_default() += 1;
             }
@@ -918,6 +924,54 @@ fn convert(raw: &Raw, name: &str, looks: &Looks) -> Result<Imported> {
         notes,
         pictures: BTreeMap::new(),
     })
+}
+
+/// A lamp of the game, which had them only while a level was being made: the
+/// finished level has their light in pictures.
+fn lamp<'a>(e: &Entity, named: &impl Fn(Option<&str>) -> Option<&'a Entity>) -> Option<Lamp> {
+    let at = e.origin()?;
+    let strength = e.number("light").or_else(|| e.number("_light"));
+    let strength = strength.unwrap_or(300.0) as f32;
+    if !(strength > 0.0 && strength.is_finite()) {
+        return None;
+    }
+    let power = if e.flags() & 1 != 0 {
+        // Its light goes down in a straight line. This gives as much half
+        // way out.
+        1.58e-6 * strength.powi(3)
+    } else {
+        // 7500 for each unit of strength, at one of its units away, is 4
+        // times too much for a byte.
+        0.1149 * strength
+    };
+    let color = e.get("_color").and_then(|c| {
+        let c: Vec<f32> = c
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        let c: [f32; 3] = c.try_into().ok()?;
+        let most = c.into_iter().fold(0.0, f32::max);
+        let good = most > 0.0 && c.iter().all(|n| *n >= 0.0 && n.is_finite());
+        good.then(|| c.map(|n| (n / most * 1000.0).round() / 1000.0))
+    });
+    let at_ours = ours(at);
+    let mut out = Lamp {
+        x: at_ours.x,
+        y: at_ours.y,
+        z: at_ours.z,
+        color: color.unwrap_or([1.0; 3]),
+        power: (power.clamp(0.01, 1e5) * 100.0).round() / 100.0,
+        ..Lamp::default()
+    };
+    let target = named(e.get("target")).and_then(Entity::origin);
+    if let Some(way) = target.map(|t| t - at).filter(|w| w.length() > 1.0) {
+        let radius = e.number("radius").filter(|r| *r > 0.0).unwrap_or(64.0);
+        let one = |v: f64| ((v * 10.0).round() / 10.0) as f32;
+        out.beam = one((radius / way.length()).atan().to_degrees() * 2.0).clamp(1.0, 180.0);
+        out.facing = one(way.x.atan2(way.y).to_degrees().rem_euclid(360.0));
+        out.pitch = one((way.z / way.length()).asin().to_degrees());
+    }
+    Some(out)
 }
 
 /// How high a jump pad can throw the feet before the head meets a ceiling.

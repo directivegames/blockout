@@ -575,3 +575,52 @@ fn the_pictures_of_a_finished_level_lie_where_the_game_shows_them() {
     }
     assert_eq!(seen, 4);
 }
+
+#[test]
+fn lamps_come_along_with_their_colour_and_where_they_point() {
+    let got = made_of(
+        &[brush([-512, -512, -16], [512, 512, 0], "base/floor")],
+        &[
+            (
+                "\"classname\" \"info_player_deathmatch\"\n\"origin\" \"0 0 40\"",
+                String::new(),
+            ),
+            (
+                "\"classname\" \"light\"\n\"origin\" \"64 0 128\"\n\"light\" \"100\"\n\"_color\" \"0.5 0.25 0\"",
+                String::new(),
+            ),
+            (
+                "\"classname\" \"light\"\n\"origin\" \"0 0 256\"\n\"target\" \"spot\"",
+                String::new(),
+            ),
+            (
+                "\"classname\" \"info_null\"\n\"targetname\" \"spot\"\n\"origin\" \"0 0 0\"",
+                String::new(),
+            ),
+            (
+                "\"classname\" \"light\"\n\"origin\" \"0 0 64\"\n\"light\" \"0\"",
+                String::new(),
+            ),
+        ],
+    );
+    got.level.validate().unwrap();
+    let lamps: Vec<&Lamp> = got
+        .level
+        .pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Lamp(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lamps.len(), 2, "one without strength gives no light");
+    let bulb = lamps[0];
+    assert_eq!((bulb.x, bulb.y, bulb.z), (2.0, 4.0, 0.0));
+    assert_eq!((bulb.color, bulb.beam), ([1.0, 0.5, 0.0], 0.0));
+    assert!((bulb.power - 11.49).abs() < 0.01, "{}", bulb.power);
+    let spot = lamps[1];
+    assert_eq!(spot.pitch, -90.0);
+    // 64 units wide on each side, 256 away.
+    assert!((spot.beam - 28.1).abs() < 0.1, "{}", spot.beam);
+    assert!((spot.power - 34.47).abs() < 0.01, "{}", spot.power);
+}

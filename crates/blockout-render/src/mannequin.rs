@@ -10,7 +10,7 @@ use std::f32::consts::{PI, TAU};
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 
-use crate::scene::{Tris, Vertex, linear3};
+use crate::scene::{OPEN, Tris, Vertex, linear3};
 
 /// What the mannequin follows, each frame.
 #[derive(Debug, Clone, Copy, Default)]
@@ -814,6 +814,8 @@ impl Mannequin {
                     grid: 0.0,
                     material,
                     uv: [0.0; 2],
+                    light: OPEN,
+                    spot: [-1.0; 2],
                 }
             }));
             out.indices.extend(part.indices.iter().map(|i| base + i));

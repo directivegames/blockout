@@ -13,6 +13,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out. `hull.rs`: free-form solids and curved sheets.
   - `quake.rs`: levels of Quake III Arena turned into ours. `quake/bsp.rs`, `quake/map.rs` and `quake/zip.rs` read the files, and `quake/look.rs` the game's materials.
   - `material.rs`: the materials of a level, which side of a piece has which (`Skin`), and their pictures (`Pictures`), kept in `textures` beside the level file.
+  - `light.rs`: the light of lamps and glowing materials, worked out once for a level, with walls in its way.
   - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
   - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
 - `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one. `shader.wgsl` is the plain look, `pbr.wgsl` the realistic light of play mode. `textures.rs` loads the pictures of materials. `mannequin.rs`: the player's body and its movement, made in code.
@@ -20,7 +21,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
 - `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`, `import.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
 - `crates/blockout`: the app.
   - `editor.rs`: the open level, selection, undo, saving, reloading when the file changes on disk. The checks run only when asked (`build_checks`, the Build button), on their own thread; `checks_old` says the level changed since. `finish_checks` runs them and waits, in tests.
-  - `ui.rs`: the panels and keys. `tree.rs`: the floors and pieces at the left. `icons.rs`: their icons. `menu_keys.rs`: the menus by keyboard. `plan_view.rs`: the top view and its tools. `side_view.rs`: the floors from the side. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode. `minimap.rs`: its map. `perf.rs`: the FPS counter.
+  - `ui.rs`: the panels and keys. `tree.rs`: the floors and pieces at the left. `icons.rs`: their icons. `menu_keys.rs`: the menus by keyboard. `plan_view.rs`: the top view and its tools. `side_view.rs`: the floors from the side. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode. `lamps.rs`: works out the light of its lamps, on its own thread. `minimap.rs`: its map. `perf.rs`: the FPS counter.
   - `frame.rs`: one frame (egui, then the 3D view under it). `app.rs`: the window. `tests.rs`: the app driven by made-up mouse and keys.
 - `app-spec.rs`: the app as the updater and the packager know it (`dg-update` and `dg-dist` from [dg-app-kit](https://github.com/directivegames/dg-app-kit)).
 - `xtask`: `cargo xtask dist` builds the installer for this platform in `target/dist`.

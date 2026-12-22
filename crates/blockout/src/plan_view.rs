@@ -6,8 +6,8 @@ use blockout_core::check::{Severity, strips};
 use blockout_core::command::Command;
 use blockout_core::geom::{Shape, piece_bounds, ride};
 use blockout_core::level::{
-    Block, Brush, Curve, Cut, Dir, JumpPad, Lift, Marker, Note, Opening, Piece, Pillar, Ramp, Role,
-    Room, Stairs, Teleporter, snap,
+    Block, Brush, Curve, Cut, Dir, JumpPad, Lamp, Lift, Marker, Note, Opening, Piece, Pillar, Ramp,
+    Role, Room, Stairs, Teleporter, snap,
 };
 use blockout_core::plan::shown_parts;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -407,6 +407,20 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
                 let tip = c + Vec2::new(a.sin(), -a.cos()) * r * 1.8;
                 painter.line_segment([c, tip], Stroke::new(2.0, Color32::from_gray(30)));
             }
+            Piece::Lamp(l) => {
+                let c = v.to_screen(l.x, l.z);
+                painter.circle(
+                    c,
+                    (0.15 * v.scale).clamp(2.5, 6.0),
+                    color(l.color, 1.0),
+                    Stroke::new(1.0, Color32::from_gray(30)),
+                );
+                if l.beam > 0.0 {
+                    let way = l.direction() * v.scale;
+                    let line = Stroke::new(1.0, look.muted);
+                    painter.line_segment([c, c + Vec2::new(way.x, way.z)], line);
+                }
+            }
             Piece::Note(n) => {
                 let c = v.to_screen(n.x, n.z);
                 painter.rect(
@@ -471,7 +485,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
             }
             Piece::Room(r) => format!("{}\n{}×{} m", r.name, r.w, r.d),
             Piece::Marker(m) => m.name.clone(),
-            Piece::Opening(_) | Piece::Note(_) => continue,
+            Piece::Opening(_) | Piece::Lamp(_) | Piece::Note(_) => continue,
             // The names of very many pieces would hide the level.
             _ if ed.level.pieces.len() > MOST_NAMED => continue,
             other if v.scale > 14.0 => other.name().to_string(),
@@ -879,6 +893,12 @@ fn create_point(ed: &mut Editor, tool: Tool, w: V2) {
             z,
             y: floor,
             ..Marker::default()
+        }),
+        Tool::Lamp => Piece::Lamp(Lamp {
+            x,
+            z,
+            y: floor + 2.5,
+            ..Lamp::default()
         }),
         Tool::Note => Piece::Note(Note {
             x,

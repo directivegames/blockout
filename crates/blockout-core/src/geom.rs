@@ -697,6 +697,8 @@ pub fn build(level: &Level) -> Built {
                 level.player.height,
                 0.5,
             ));
+        } else if let Piece::Lamp(l) = p {
+            grow(Aabb::footprint(l.x, l.y, l.z, 0.3, 0.3, 0.3));
         } else if let Piece::Note(n) = p {
             grow(Aabb::footprint(n.x, n.y, n.z, 0.3, 0.3, 0.3));
         } else if matches!(p, Piece::JumpPad(_) | Piece::Teleporter(_))
@@ -871,6 +873,8 @@ pub fn piece_bounds(level: &Level, piece: &Piece) -> Option<Aabb> {
             .reduce(|a, b| a.union(&b))?,
         Piece::Opening(o) => opening_box(level.room(&o.room)?, o),
         Piece::Marker(m) => Aabb::footprint(m.x, m.y, m.z, 0.6, level.player.height, 0.6),
+        // Lamps hang: their place is their middle.
+        Piece::Lamp(l) => Aabb::footprint(l.x, l.y - 0.2, l.z, 0.4, 0.4, 0.4),
         Piece::Note(n) => Aabb::footprint(n.x, n.y, n.z, 0.4, 0.4, 0.4),
     })
 }

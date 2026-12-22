@@ -833,6 +833,7 @@ fn every_tool_makes_its_piece() {
         (Tool::JumpPad, "jump_pad"),
         (Tool::Teleporter, "teleporter"),
         (Tool::Marker(MarkerType::Spawn), "spawn"),
+        (Tool::Lamp, "lamp"),
     ]
     .into_iter()
     .enumerate()
@@ -841,8 +842,8 @@ fn every_tool_makes_its_piece() {
         rig.ed().tool = tool;
         let x = i as f32 * 3.0 - 8.0;
         let (a, b) = (rig.plan(x, -2.0), rig.plan(x + 2.0, 1.0));
-        // Markers go where the mouse clicks.
-        if kind == "spawn" {
+        // Markers and lamps go where the mouse clicks.
+        if matches!(kind, "spawn" | "lamp") {
             rig.click(a);
         } else {
             rig.drag(a, b);
@@ -850,7 +851,7 @@ fn every_tool_makes_its_piece() {
         made(&mut rig, kind);
         assert_eq!(rig.ed().tool, Tool::Select);
     }
-    assert_eq!(rig.ed().level.pieces.len(), 6);
+    assert_eq!(rig.ed().level.pieces.len(), 7);
     rig.ed().level.validate().unwrap();
     // They show in the 3D view, and play mode starts with them.
     rig.ed().layout = Layout::Split;
@@ -1105,4 +1106,38 @@ fn saving_a_level_elsewhere_takes_its_pictures_along() {
         let picture = to(name).with_file_name("textures").join("brick.png");
         assert_eq!(std::fs::read(picture).unwrap(), b"a picture");
     }
+}
+
+#[test]
+fn lamps_light_play_mode_and_are_worked_out_again_after_a_change() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    rig.tap(Key::P);
+    rig.frame.finish_light();
+    assert!(rig.frame.lit.is_none(), "the demo has no lamps");
+    rig.frame.stop_play();
+    rig.ed().tool = Tool::Lamp;
+    let at = rig.plan(0.0, 0.0);
+    rig.click(at);
+    let old_checks = rig.ed().checks_old;
+    made(&mut rig, "lamp");
+    assert_eq!(rig.ed().checks_old, old_checks);
+    let play = |rig: &mut Rig| {
+        rig.tap(Key::P);
+        rig.frame.finish_light();
+        rig.step(2);
+        assert!(!rig.frame.s.lighting);
+        let lit = rig.frame.lit.clone().expect("the level has light");
+        rig.frame.stop_play();
+        rig.step(1);
+        lit
+    };
+    let first = play(&mut rig);
+    assert!(std::sync::Arc::ptr_eq(&first, &play(&mut rig)), "kept");
+    let name = rig.ed().selection[0].clone();
+    rig.ed().select(Some(&name), false);
+    rig.tap(Key::Delete);
+    rig.tap(Key::P);
+    assert!(rig.frame.lit.is_none(), "it went with the lamp");
 }

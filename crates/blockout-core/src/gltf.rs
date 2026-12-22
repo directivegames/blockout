@@ -53,6 +53,18 @@ pub fn export_glb(level: &Level) -> Result<Vec<u8>> {
                 }));
                 continue;
             }
+            Piece::Lamp(l) => {
+                extras["color"] = json!(l.color);
+                extras["power"] = json!(l.power);
+                extras["beam"] = json!(l.beam);
+                extras["direction"] = json!(l.direction().to_array());
+                nodes.push(json!({
+                    "name": l.name,
+                    "translation": [l.x, l.y, l.z],
+                    "extras": extras,
+                }));
+                continue;
+            }
             Piece::Note(n) => {
                 extras["text"] = json!(n.text);
                 extras["author"] = json!(n.author);

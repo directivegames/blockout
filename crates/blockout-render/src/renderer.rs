@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use blockout_core::light::Baked;
 use blockout_core::material::{Material, See};
 use glam::camera::rh::proj::directx as proj;
 use glam::camera::rh::view;
@@ -105,6 +106,8 @@ struct Pbr {
     shadow_layers: Vec<wgpu::TextureView>,
     shadow_sampler: wgpu::Sampler,
     smooth_sampler: wgpu::Sampler,
+    /// The light of lamps on flat faces.
+    light_map: Option<wgpu::TextureView>,
     targets: Option<PbrTargets>,
 }
 
@@ -366,6 +369,10 @@ impl Pbr {
                     3,
                     wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 ),
+                entry(
+                    5,
+                    image(wgpu::TextureSampleType::Float { filterable: true }),
+                ),
             ],
         });
         let occlusion_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -534,6 +541,7 @@ impl Pbr {
                 ..linear.clone()
             }),
             smooth_sampler: device.create_sampler(&linear),
+            light_map: None,
             targets: None,
         }
     }
@@ -542,6 +550,8 @@ impl Pbr {
         if self.targets.as_ref().is_some_and(|t| t.size == size) {
             return;
         }
+        let none = || texture(device, "no light", (1, 1), 1, OCCLUSION_FORMAT, true);
+        let light_map = self.light_map.get_or_insert_with(none);
         let depth = texture(device, "camera depth", size, 1, DEPTH_FORMAT, true);
         let occlusion = texture(device, "occlusion", size, 1, OCCLUSION_FORMAT, true);
         let view = wgpu::BindingResource::TextureView;
@@ -561,12 +571,47 @@ impl Pbr {
                     entry(1, wgpu::BindingResource::Sampler(&self.shadow_sampler)),
                     entry(2, view(&occlusion)),
                     entry(3, wgpu::BindingResource::Sampler(&self.smooth_sampler)),
+                    entry(5, view(light_map)),
                 ],
             }),
             depth,
             occlusion,
         });
     }
+}
+
+/// A number from 0 to 2 in 16 bits.
+fn half(v: f32) -> u16 {
+    // Smaller ones are not worth keeping.
+    if v < 1.0 / 16384.0 {
+        return 0;
+    }
+    ((v.to_bits() + (1 << 12)) >> 13).wrapping_sub(112 << 10) as u16
+}
+
+fn light_picture(device: &wgpu::Device, queue: &wgpu::Queue, light: &Baked) -> wgpu::TextureView {
+    let halves: Vec<[u16; 4]> = light.pixels.iter().map(|p| p.map(half)).collect();
+    device
+        .create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("light of lamps"),
+                size: wgpu::Extent3d {
+                    width: light.size[0],
+                    height: light.size[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            Default::default(),
+            bytemuck::cast_slice(&halves),
+        )
+        .create_view(&Default::default())
 }
 
 /// The world as the sun sees it: +X right, +Y up, looking along -Z.
@@ -742,6 +787,14 @@ impl Renderer {
         if let Some(from) = input.pictures {
             let materials = &input.level.materials;
             self.textures.set(device, queue, materials, from);
+        }
+        if input.realistic {
+            let light = input.light.map(|l| light_picture(device, queue, l));
+            if light.is_some() || self.pbr.light_map.is_some() {
+                self.pbr.light_map = light;
+                // Made again with the new picture.
+                self.pbr.targets = None;
+            }
         }
         self.upload(device, &geo, &input.level.materials);
     }
@@ -1086,7 +1139,7 @@ mod tests {
     fn globals_match_the_shader_layout() {
         // Six mat4 and eight vec4.
         assert_eq!(std::mem::size_of::<super::Globals>(), 6 * 64 + 8 * 16);
-        assert_eq!(std::mem::size_of::<super::Vertex>(), 64);
+        assert_eq!(std::mem::size_of::<super::Vertex>(), 88);
     }
 
     #[test]

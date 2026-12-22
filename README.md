@@ -54,6 +54,7 @@ The window shows the level in 3D and from above, side by side. The tree on the l
 | In the tree: arrow keys, Enter | walk it, open and close lines; frame what you are at |
 | In the tree: right-click, Delete | the menu; delete a piece or a floor |
 | Pick a tool on the toolbar, then drag from above | draw a room, block, ramp, stairs or hole |
+| Lamp tool, then click from above | hang a lamp, 2.5 m above the floor |
 | Door tool, then click a wall from above | cut a door |
 | From above: drag the round handle of a jump pad, teleporter or lift | set where it takes the player |
 | Ctrl+Z, Ctrl+Y | undo, redo |
@@ -98,6 +99,8 @@ The tree holds the level's floors, the highest first, with their pieces under th
 
 A level can have materials: pictures on its pieces, such as stone or metal. The Materials button on the toolbar (or F4) switches between them and the plain colours, and Blockout remembers it. Select a piece to pick another material for it. The pictures are in a `textures` folder beside the level file, so keep the two together. The view from above, lifts, and the `.glb` export stay in plain colours.
 
+A level can have lamps. The Lamp tool hangs one, and its settings are its colour, its brightness one metre away, and its beam: 0 shines all around, and more is a cone, such as 60° for a spotlight. A lamp shows its light when you play with the realistic light, and walls keep it out. Blockout works the light out when you start to play, which takes up to a few seconds in a very large level. In a level without lamps there is daylight everywhere.
+
 "Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
 
 ### Shapes, lifts, jump pads and teleporters
@@ -116,7 +119,7 @@ The checks know all of these: the route may take a lift, and a jump pad that thr
 
 File > Import Quake III level… turns a level of that game into a Blockout level, to walk through it, measure it and learn from it. It reads finished levels (`.bsp`), the level editor's files (`.map`), and the game's `.pk3` files, which hold many levels: pick one from the list. You can also drop such a file on the window. Blockout has none of the game's levels in it: you need your own copy of the game, where they are in `baseq3/pak0.pk3`.
 
-You get the solid shapes, curves, water, lava, jump pads, teleporters, lifts, the places where players appear, and the items by name, with a player as big and as fast as the game's (the "Arena shooter" preset). Finished levels bring their materials too: the pictures lie on the walls and floors as in the game, lamps and lava glow, and flames, grates and banners show. Saving the level puts the pictures beside it. They belong to the game, so do not share them. The game's lights, sky, sounds and 3D models are left out, doors are left open, turning parts stand still, and swinging parts are gone.
+You get the solid shapes, curves, water, lava, jump pads, teleporters, lifts, the places where players appear, and the items by name, with a player as big and as fast as the game's (the "Arena shooter" preset). Finished levels bring their materials too: the pictures lie on the walls and floors as in the game, and flames, grates and banners show. So do their lamps: they light the level when you play, as do the panels, lava and slime that glow in the game. Saving the level puts the pictures beside it. They belong to the game, so do not share them. The game's sky, the colour of its sunlight, its sounds and its 3D models are left out, doors are left open, turning parts stand still, and swinging parts are gone.
 
 These levels have many invisible walls, which smooth the way for the player. Blockout keeps them as blockers and hides them at first: View > Hide blockers shows them. The checks and the computer player find their way to nearly all items and spawns, but not to all: some need a trick, such as boarding a platform as it sweeps past.
 

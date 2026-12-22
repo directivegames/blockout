@@ -28,6 +28,7 @@ pub enum Icon {
     Window,
     Hole,
     Marker(MarkerType),
+    Lamp,
     Note,
 }
 
@@ -49,6 +50,7 @@ impl Icon {
             Piece::Opening(_) => Icon::Door,
             Piece::Cut(_) => Icon::Hole,
             Piece::Marker(m) => Icon::Marker(m.marker),
+            Piece::Lamp(_) => Icon::Lamp,
             Piece::Note(_) => Icon::Note,
         }
     }
@@ -197,6 +199,17 @@ pub fn paint(painter: &Painter, r: Rect, icon: Icon, look: &Look) {
             ];
             let dash = r.width() * 0.2;
             painter.extend(Shape::dashed_line(&points(&square), ink, dash, dash * 0.75));
+        }
+        // A bulb.
+        Icon::Lamp => {
+            painter.circle(
+                at(0.5, 0.38),
+                r.width() * 0.33,
+                Color32::from_rgb(255, 205, 80),
+                ink,
+            );
+            line(&[(0.36, 0.8), (0.64, 0.8)], ink);
+            line(&[(0.42, 0.97), (0.58, 0.97)], ink);
         }
         Icon::Note => {
             closed(

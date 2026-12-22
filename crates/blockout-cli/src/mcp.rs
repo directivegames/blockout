@@ -257,7 +257,7 @@ fn image(png: &[u8]) -> Value {
 
 const INSTRUCTIONS: &str = "Blockout builds game levels from simple shapes. A level is a \
 .blockout.json file: player sizes and a list of pieces (room, block, ramp, stairs, pillar, \
-opening, cut, brush, curve, lift, jump_pad, teleporter, marker, note). A brush is a solid \
+opening, cut, brush, curve, lift, jump_pad, teleporter, marker, lamp, note). A lamp is light from a point; a level without any has daylight everywhere. A brush is a solid \
 without dents, given by its corners; it and a curve make shapes a block cannot. Axes: x east, y up, z south, metres; pieces are placed by the \
 centre of their footprint (x, z) and the height of their bottom (y). Rooms get a floor and four \
 walls; rooms that touch share a wall; an opening (door or window) on a room's side cuts it. \

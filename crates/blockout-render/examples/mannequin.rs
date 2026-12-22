@@ -67,6 +67,7 @@ fn main() {
             backdrop: Backdrop::default(),
             realistic: true,
             hide_lifts: false,
+            light: None,
         },
     );
     let (w, h) = (1500u32, 215u32);

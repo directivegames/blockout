@@ -48,8 +48,8 @@ struct Script {
     layers: Vec<Layer>,
     /// The picture the level editor shows.
     editor_image: String,
-    /// It lights its surroundings.
-    light: bool,
+    /// How much it lights its surroundings, in the game's measure.
+    light: f32,
     /// Shadows and lamps do not change it.
     unlit: bool,
     /// The player never sees it: sky, or nothing at all.
@@ -113,7 +113,9 @@ fn general(s: &mut Script, words: &[String]) {
     match (word(0), word(1)) {
         ("surfaceparm", "sky" | "nodraw") | ("skyparms", _) => s.unseen = true,
         ("surfaceparm", "nolightmap") => s.unlit = true,
-        ("q3map_surfacelight", _) => s.light = true,
+        ("q3map_surfacelight", n) => {
+            s.light = n.parse().ok().filter(|n| *n > 0.0).unwrap_or(0.0);
+        }
         ("qer_editorimage", i) => s.editor_image = i.to_string(),
         _ => {}
     }
@@ -207,14 +209,19 @@ impl Script {
             .or_else(|| pictures.iter().find(flat))
             .or_else(|| pictures.first())
             .copied();
+        // The game counts light in 255ths.
+        let light = (self.light / 255.0 * 100.0).round() / 100.0;
         let Some(base) = base else {
             let image = file(&self.editor_image)?;
-            return Some(Look::plain(image));
+            let mut look = Look::plain(image);
+            look.material.light = light;
+            return Some(look);
         };
         let image = file(&base.image).or_else(|| file(&self.editor_image))?;
         let mut look = Look::plain(image);
         look.scale = base.scale;
         let m = &mut look.material;
+        m.light = light;
         m.scroll = base.scroll;
         m.see = if base.holes {
             See::Cutout
@@ -252,7 +259,7 @@ impl Script {
             m.glow_image = i;
             m.glow_scroll = l.scroll;
             m.glow = 1.0;
-        } else if m.see != See::Add && (self.unlit || self.light) {
+        } else if m.see != See::Add && (self.unlit || self.light > 0.0) {
             m.glow = if self.unlit { 0.8 } else { 0.5 };
         }
         Some(look)
@@ -480,6 +487,8 @@ mod tests {
         )
         .unwrap();
         let m = l.material;
+        // It lights the room too.
+        assert!((m.light - 1000.0 / 255.0).abs() < 0.01, "{}", m.light);
         assert_eq!(
             (m.image.as_str(), m.see),
             ("textures/a/lamp.tga", See::Solid)

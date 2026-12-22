@@ -90,6 +90,8 @@ pub struct Session {
     pub look: (f32, f32),
     /// Esc has freed the mouse while playing.
     pub mouse_free: bool,
+    /// The light of the lamps is being worked out.
+    pub lighting: bool,
     /// The help window is open.
     pub help: bool,
     /// The question about unsaved changes. The app asks it here, not in a
@@ -150,7 +152,7 @@ pub struct Out {
     pub view3d: Option<egui::Rect>,
 }
 
-const TOOLS: [Tool; 20] = [
+const TOOLS: [Tool; 21] = [
     Tool::Select,
     Tool::Room,
     Tool::Block,
@@ -170,6 +172,7 @@ const TOOLS: [Tool; 20] = [
     Tool::Marker(MarkerType::Checkpoint),
     Tool::Marker(MarkerType::Enemy),
     Tool::Marker(MarkerType::Pickup),
+    Tool::Lamp,
     Tool::Note,
 ];
 
@@ -1325,6 +1328,9 @@ fn field_label(key: &str) -> &str {
         "to_y" => "Goes to y (up)",
         "to_z" => "Goes to z (south)",
         "seconds" => "One way takes (s)",
+        "color" => "Colour",
+        "power" => "Brightness at 1 m",
+        "beam" => "Beam (°, 0 = all around)",
         "wait" => "Waits (s)",
         other => other,
     }
@@ -1391,6 +1397,12 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
                             0.05
                         };
                         let mut dv = egui::DragValue::new(&mut x).speed(speed).max_decimals(2);
+                        if k == "power" {
+                            dv = dv.speed(0.2).range(0.0..=1e5);
+                        }
+                        if k == "beam" {
+                            dv = dv.speed(1.0).range(0.0..=180.0);
+                        }
                         if k == "steps" {
                             dv = dv.speed(0.2).range(0.0..=200.0).max_decimals(0);
                         }
@@ -1427,6 +1439,16 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
                             if ui.text_edit_singleline(&mut t).changed() {
                                 set = Some((k.clone(), Value::from(t)));
                             }
+                        }
+                    }
+                    Value::Array(list) if k == "color" => {
+                        let mut c = [1.0; 3];
+                        for (c, v) in c.iter_mut().zip(list) {
+                            *c = v.as_f64().unwrap_or(1.0) as f32;
+                        }
+                        if ui.color_edit_button_rgb(&mut c).changed() {
+                            let c = c.map(|v| (v * 1000.0).round() / 1000.0);
+                            set = Some((k.clone(), Value::from(c.to_vec())));
                         }
                     }
                     Value::Array(list) => {
@@ -1633,6 +1655,9 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     }
     if play.fly {
         lines.push("flying".into());
+    }
+    if s.lighting {
+        lines.push("lighting the lamps…".into());
     }
     if play.deaths > 0 {
         lines.push(format!("{} respawns", play.deaths));

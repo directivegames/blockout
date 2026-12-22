@@ -56,6 +56,11 @@ pub struct Material {
     pub gloss: bool,
     /// How much light it gives off: 0 for none.
     pub glow: f32,
+    /// How much it lights what is around it, for each square metre: the
+    /// `power` of a lamp of that size. 0 for none. `glow` is only how bright
+    /// it looks itself.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub light: f32,
     /// A picture of the parts that give off light. Empty: all of it does.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub glow_image: String,
@@ -73,6 +78,10 @@ pub struct Material {
 
 fn is_false(b: &bool) -> bool {
     !b
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 fn is_one(v: &f32) -> bool {
@@ -95,6 +104,7 @@ impl Default for Material {
             metal: 0.0,
             gloss: false,
             glow: 0.0,
+            light: 0.0,
             glow_image: String::new(),
             see: See::Solid,
             cover: 1.0,
@@ -301,7 +311,7 @@ pub(crate) fn validate(level: &Level) -> Result<()> {
         if !(m.size > 0.0 && m.size.is_finite()) {
             bail!("{}: size must be more than 0 (it is {})", what(), m.size);
         }
-        let numbers = [m.bright, m.rough, m.metal, m.glow, m.cover];
+        let numbers = [m.bright, m.rough, m.metal, m.glow, m.light, m.cover];
         let numbers = numbers.iter().chain(&m.color);
         if let Some(n) = numbers.copied().find(|n| !(*n >= 0.0 && n.is_finite())) {
             bail!("{}: {n} must be 0 or more", what());

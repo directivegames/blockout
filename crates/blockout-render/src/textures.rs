@@ -188,6 +188,28 @@ impl Textures {
     }
 }
 
+/// The colour of the light a material gives, as strong as can be.
+pub fn light_color(from: &Pictures, m: &Material) -> [f32; 3] {
+    let image = match m.glow_image.is_empty() {
+        true => &m.image,
+        false => &m.glow_image,
+    };
+    let mut sum = [0.0f32; 3];
+    if let Some((_, _, px)) = decode(from, image) {
+        for p in px.as_chunks::<4>().0.iter() {
+            for i in 0..3 {
+                sum[i] += f32::from(p[i]);
+            }
+        }
+    }
+    if sum == [0.0; 3] {
+        sum = [1.0; 3];
+    }
+    let c = [0, 1, 2].map(|i| sum[i] * m.color[i]);
+    let most = c.into_iter().fold(f32::MIN_POSITIVE, f32::max);
+    c.map(|v| v / most)
+}
+
 fn decode(from: &Pictures, name: &str) -> Option<(u32, u32, Vec<u8>)> {
     let bytes = from.read(name).ok()?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))

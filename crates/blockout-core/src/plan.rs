@@ -347,6 +347,12 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
                     d.circle(cx, cy, rp * 0.4, [0.1, 0.1, 0.1, 1.0]);
                 }
             }
+            Piece::Lamp(l) => {
+                let (cx, cy) = frame.px(l.x, l.z);
+                let [r, g, b] = l.color;
+                d.circle(cx, cy, 3.5, [r, g, b, 1.0]);
+                d.circle_stroke(cx, cy, 3.5, [0.1, 0.1, 0.1, 0.9], 1.0);
+            }
             Piece::Note(n) => {
                 let (cx, cy) = frame.px(n.x, n.z);
                 let s = 7.0;

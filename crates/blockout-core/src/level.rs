@@ -354,6 +354,7 @@ pub enum Piece {
     Opening(Opening),
     Cut(Cut),
     Marker(Marker),
+    Lamp(Lamp),
     Note(Note),
 }
 
@@ -965,6 +966,57 @@ impl Default for Marker {
     }
 }
 
+/// A lamp: light from a point, seen in the realistic light of play mode.
+/// Walls stop it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+pub struct Lamp {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    /// Red, green and blue, from 0 to 1.
+    pub color: [f32; 3],
+    /// How bright it makes a surface 1 metre away. At 1 a surface shows its
+    /// own colours, as in daylight. Twice as far away, a quarter is left: a
+    /// power of 6 gives 1 at 2.5 metres.
+    pub power: f32,
+    /// How wide its beam is, in degrees. 0: it shines all around.
+    pub beam: f32,
+    /// Which way the beam points, degrees clockwise from north.
+    pub facing: f32,
+    /// Degrees up (positive) or down (negative) that the beam points.
+    pub pitch: f32,
+}
+
+impl Default for Lamp {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            color: [1.0, 0.9, 0.75],
+            power: 6.0,
+            beam: 0.0,
+            facing: 0.0,
+            pitch: -90.0,
+        }
+    }
+}
+
+impl Lamp {
+    /// Where the beam points.
+    pub fn direction(&self) -> glam::Vec3 {
+        let (yaw, pitch) = (self.facing.to_radians(), self.pitch.to_radians());
+        glam::Vec3::new(
+            yaw.sin() * pitch.cos(),
+            pitch.sin(),
+            -yaw.cos() * pitch.cos(),
+        )
+    }
+}
+
 /// A review comment pinned to a place in the level.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -993,6 +1045,7 @@ impl Piece {
             Piece::Opening(p) => &p.name,
             Piece::Cut(p) => &p.name,
             Piece::Marker(p) => &p.name,
+            Piece::Lamp(p) => &p.name,
             Piece::Note(p) => &p.name,
         }
     }
@@ -1012,6 +1065,7 @@ impl Piece {
             Piece::Opening(p) => &mut p.name,
             Piece::Cut(p) => &mut p.name,
             Piece::Marker(p) => &mut p.name,
+            Piece::Lamp(p) => &mut p.name,
             Piece::Note(p) => &mut p.name,
         }
     }
@@ -1031,6 +1085,7 @@ impl Piece {
             Piece::Opening(_) => "opening",
             Piece::Cut(_) => "cut",
             Piece::Marker(m) => m.marker.name(),
+            Piece::Lamp(_) => "lamp",
             Piece::Note(_) => "note",
         }
     }
@@ -1051,6 +1106,7 @@ impl Piece {
             Piece::Teleporter(p) => Some([p.x, p.y, p.z]),
             Piece::Cut(p) => Some([p.x, p.y, p.z]),
             Piece::Marker(p) => Some([p.x, p.y, p.z]),
+            Piece::Lamp(p) => Some([p.x, p.y, p.z]),
             Piece::Note(p) => Some([p.x, p.y, p.z]),
             Piece::Opening(_) => None,
         }
@@ -1092,6 +1148,7 @@ impl Piece {
             Piece::Teleporter(p) => shift!(p),
             Piece::Cut(p) => shift!(p),
             Piece::Marker(p) => shift!(p),
+            Piece::Lamp(p) => shift!(p),
             Piece::Note(p) => shift!(p),
             Piece::Opening(o) => {
                 o.offset += if o.side.along_z() { dx } else { dz };
@@ -1116,6 +1173,7 @@ impl Piece {
             Piece::Teleporter(p) => &mut p.y,
             Piece::Cut(p) => &mut p.y,
             Piece::Marker(p) => &mut p.y,
+            Piece::Lamp(p) => &mut p.y,
             Piece::Note(p) => &mut p.y,
             Piece::Opening(_) => return,
         };
@@ -1389,6 +1447,25 @@ impl Level {
                     }
                     if !c.points.iter().flatten().all(|v| v.is_finite()) {
                         bail!("{}: a point is not a number", c.name);
+                    }
+                }
+                Piece::Lamp(l) => {
+                    if !(l.power >= 0.0 && l.power <= 1e6) {
+                        bail!(
+                            "{}: power must be from 0 to 1000000 (it is {})",
+                            l.name,
+                            l.power
+                        );
+                    }
+                    if !l.color.iter().all(|c| (0.0..=1.0).contains(c)) {
+                        bail!("{}: color must be three numbers from 0 to 1", l.name);
+                    }
+                    if !(0.0..=180.0).contains(&l.beam) {
+                        bail!(
+                            "{}: beam must be from 0 to 180 degrees (it is {})",
+                            l.name,
+                            l.beam
+                        );
                     }
                 }
                 Piece::JumpPad(j) if j.to_y <= j.y => {

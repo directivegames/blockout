@@ -291,6 +291,34 @@ pub fn describe(level: &Level, report: Option<&Report>) -> String {
             );
         }
     }
+    let lamps: Vec<_> = level
+        .pieces
+        .iter()
+        .filter_map(|p| match p {
+            Piece::Lamp(l) => Some(l),
+            _ => None,
+        })
+        .collect();
+    if !lamps.is_empty() {
+        let _ = writeln!(s, "\nLamps: {}", lamps.len());
+        // An imported level can have hundreds.
+        const MOST: usize = 20;
+        for l in lamps.iter().take(MOST) {
+            let beam = if l.beam > 0.0 {
+                format!(", a beam {}° wide", l.beam)
+            } else {
+                String::new()
+            };
+            let _ = writeln!(
+                s,
+                "- {} at ({}, {}, {}), power {}{beam}",
+                l.name, l.x, l.y, l.z, l.power
+            );
+        }
+        if lamps.len() > MOST {
+            let _ = writeln!(s, "- and {} more", lamps.len() - MOST);
+        }
+    }
     let notes: Vec<_> = level
         .pieces
         .iter()

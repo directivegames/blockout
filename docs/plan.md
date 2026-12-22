@@ -177,7 +177,7 @@ Each milestone ends in something usable.
 | # | Left out | Why |
 | --- | --- | --- |
 | 1 | Free-form modelling | It turns a blockout tool into a modelling tool. Blender and the engines already do this |
-| 2 | Textures, lights, art | A blockout is about layout, not looks |
+| 2 | Textures, lights, art | A blockout is about layout, not looks. (Materials and lamps came later, for levels brought in from a game) |
 | 3 | Hills and outdoor ground | Can come later as a ground piece with a height map. First versions focus on built spaces |
 | 4 | Curved walls | Can come later as a room outline with arcs |
 | 5 | Enemy behaviour | Markers show where enemies go. Making them move belongs in the game engine |

@@ -34,6 +34,8 @@ struct Globals {
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 @group(1) @binding(2) var occlusion_map: texture_2d<f32>;
 @group(1) @binding(3) var smooth_sampler: sampler;
+// The light of lamps, and how much of the sky is seen.
+@group(1) @binding(5) var light_map: texture_2d<f32>;
 // For the occlusion pass.
 @group(1) @binding(4) var depth_map: texture_depth_2d;
 
@@ -62,6 +64,9 @@ struct VertexIn {
     // Roughness, metalness, glow.
     @location(4) material: vec3<f32>,
     @location(5) uv: vec2<f32>,
+    @location(6) light: vec4<f32>,
+    // Where the light is in its picture, if not less than 0.
+    @location(7) spot: vec2<f32>,
 };
 
 struct VertexOut {
@@ -72,6 +77,9 @@ struct VertexOut {
     @location(3) grid: f32,
     @location(4) material: vec3<f32>,
     @location(5) uv: vec2<f32>,
+    // Never read outside the face: past its edge is the light of another.
+    @location(6) @interpolate(perspective, centroid) light: vec4<f32>,
+    @location(7) @interpolate(perspective, centroid) spot: vec2<f32>,
 };
 
 @vertex
@@ -84,6 +92,8 @@ fn vs_pbr(v: VertexIn) -> VertexOut {
     out.grid = v.grid;
     out.material = v.material;
     out.uv = v.uv;
+    out.light = v.light;
+    out.spot = v.spot;
     return out;
 }
 
@@ -165,6 +175,14 @@ fn tone_map(c: vec3<f32>) -> vec3<f32> {
     let x = c * 0.58;
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14),
         vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// The light that `tone_map` turns into `c`.
+fn before_tone_map(c: vec3<f32>) -> vec3<f32> {
+    let y = min(c, vec3<f32>(0.9));
+    let a = 2.51 - 2.43 * y;
+    let b = 0.03 - 0.59 * y;
+    return (sqrt(b * b + 4.0 * a * 0.14 * y) - b) / (2.0 * a) / 0.58;
 }
 
 fn world_at(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -352,6 +370,14 @@ fn grid_line(coord: vec2<f32>, spacing: f32) -> f32 {
     return line * crowd;
 }
 
+// The light of lamps on a place, and how much of the sky it sees.
+fn lamps(light: vec4<f32>, spot: vec2<f32>) -> vec4<f32> {
+    if spot.x < 0.0 {
+        return max(light, vec4<f32>(0.0));
+    }
+    return textureSampleLevel(light_map, smooth_sampler, spot, 0.0);
+}
+
 @fragment
 fn fs_pbr(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
@@ -372,7 +398,8 @@ fn fs_pbr(in: VertexOut) -> @location(0) vec4<f32> {
     base *= 1.0 - in.grid * (0.22 * major + 0.06 * minor * (1.0 - major));
     let rough = clamp(in.material.x + in.grid * 0.16 * blotch, 0.08, 1.0);
     let glow = in.color.rgb * in.material.z;
-    let color = shade(in.world, n, in.clip.xy, base, rough, in.material.y, glow);
+    let color = shade(in.world, n, in.clip.xy, base, rough, in.material.y, glow,
+        lamps(in.light, in.spot));
     return vec4<f32>(tone_map(color), in.color.a);
 }
 
@@ -396,7 +423,7 @@ fn fs_picture(in: VertexOut) -> @location(0) vec4<f32> {
     let rough = clamp(mix(m.light.x, 0.3, m.see.x * p.a), 0.08, 1.0);
     let glow = select(base, shine * 1.5, m.light.w == 1.0) * m.light.z;
     let color = shade(in.world, normalize(in.normal), in.clip.xy, min(base, vec3<f32>(0.9)),
-        rough, m.light.y, glow);
+        rough, m.light.y, glow, lamps(in.light, in.spot));
     let cover = select(1.0, p.a * m.color.a, m.see.y == 2.0);
     return vec4<f32>(tone_map(color) * cover, cover);
 }
@@ -411,6 +438,7 @@ fn shade(
     rough: f32,
     metal: f32,
     glow: vec3<f32>,
+    lamps: vec4<f32>,
 ) -> vec3<f32> {
     let v = normalize(g.eye.xyz - world);
     let l = g.sun.xyz;
@@ -447,7 +475,14 @@ fn shade(
     let shine = mix(sky(mirror), sky_light(mirror), smoothstep(0.1, 0.7, rough));
     // A face in shadow mostly mirrors walls, not the sky.
     let sees_sky = mix(0.35, 1.0, sun);
-    color += (diffuse * sky_light(n) + shine * env * sees_sky) * open;
+    // Indoors there is less of the sky, but it never gets quite dark. Some
+    // of its light also comes by way of other walls.
+    let sky_in = mix(0.25, 1.0, sqrt(lamps.a));
+    color += (diffuse * sky_light(n) + shine * env * sees_sky) * open * sky_in;
+    // The light of lamps says how bright it looks in the end. The film curve
+    // would make dark pictures much darker, so undo it.
+    color += before_tone_map(diffuse * pow(lamps.rgb, vec3<f32>(2.2))) * open;
     color += glow;
-    return mix(color, sky(normalize(vec3<f32>(-v.x, 0.02, -v.z))), haze(world));
+    let air = haze(world) * smoothstep(0.0, 0.4, lamps.a);
+    return mix(color, sky(normalize(vec3<f32>(-v.x, 0.02, -v.z))), air);
 }

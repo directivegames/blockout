@@ -9,6 +9,7 @@ mod app;
 mod editor;
 mod frame;
 mod icons;
+mod lamps;
 mod menu_keys;
 mod minimap;
 mod perf;
@@ -214,8 +215,10 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
             max_texture_side: Some(gpu.device.limits().max_texture_dimension_2d as usize),
             ..Default::default()
         };
-        let _ = i;
         frame.draw(&gpu.device, &gpu.queue, &view, (w, h), raw);
+        if i == 0 {
+            frame.finish_light();
+        }
     }
     let rgba = blockout_render::readback::read(&gpu.device, &gpu.queue, &texture, (w, h))
         .map_err(|e| anyhow!(e))?;

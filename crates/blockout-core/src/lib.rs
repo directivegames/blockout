@@ -20,6 +20,7 @@ pub mod geom;
 pub mod gltf;
 pub mod hull;
 pub mod level;
+pub mod light;
 pub mod material;
 pub mod plan;
 pub mod quake;
