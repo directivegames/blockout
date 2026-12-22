@@ -3,27 +3,37 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
-## Unreleased
+## 0.4.0 (2026-12-22)
 
-- A new app icon: a staircase of blocks with an orange one on top.
-- File > Import Quake III level… turns levels of Quake III Arena into Blockout levels: `.bsp`, `.map`, or one from a `.pk3`. You need your own copy of the game. `blockout-cli import` and AI agents can convert a whole folder at once.
-- Materials: pictures on the pieces of a level, with gloss, glow and see-through parts. Levels imported from Quake III Arena bring theirs. The Materials button on the toolbar (F4, also while playing) turns them on and off. `blockout-cli render --no-materials` leaves them out.
-- Lamps: a new piece that gives light in play mode, with a colour, a brightness and a beam. Walls keep the light out, and rooms without a window are dark until you hang one. Materials can give light too. Levels imported from Quake III Arena bring their lamps and glowing panels, so they look much closer to the game.
-- The trail of where you walked no longer shows after playing. View > Show play trails brings it back, and Blockout remembers it.
-- Esc no longer ends play mode: it frees the mouse, and Esc again or a click in the view takes it back. Going to another window does the same. Ctrl+P stops playing, as does the Stop playing button that shows while the mouse is free.
-- Large levels are much faster to look at and move around in. The view from above is drawn anew only when something in it changes, and the tree draws only the lines on screen.
+Many new pieces, from arches and lifts to lamps, materials on their surfaces, and levels brought in from Quake III Arena. Large levels are much faster.
+
+### New
+
 - New pieces: free-form solids (Brush), curved sheets (Arch), lifts, jump pads and teleporters. They work in play mode, and the checks count them as ways to get somewhere.
 - Water, as a role: the player swims in it.
+- Lamps: a new piece that gives light in play mode, with a colour, a brightness and a beam. Walls keep the light out, and rooms without a window are dark until you hang one. Materials can give light too. Levels imported from Quake III Arena bring their lamps and glowing panels, so they look much closer to the game.
+- Materials: pictures on the pieces of a level, with gloss, glow and see-through parts. Levels imported from Quake III Arena bring theirs. The Materials button on the toolbar (F4, also while playing) turns them on and off. `blockout-cli render --no-materials` leaves them out.
+- File > Import Quake III level… turns levels of Quake III Arena into Blockout levels: `.bsp`, `.map`, or one from a `.pk3`. You need your own copy of the game. `blockout-cli import` and AI agents can convert a whole folder at once.
 - Spawn markers, for games where players appear in many places. After you die, play goes on at the next one.
 - A new player preset, "Arena shooter", with the size and speed of Quake III Arena's player.
 - `blockout-cli play --to all` sends the computer player from the start to each marker, and says which it reached.
-- The route goes around danger with room to spare, and jumps over it only when there is no other way.
-- A piece attached to the side of another no longer counts as floating.
-- More than 20 problems of the same kind show as three and a count.
+- A new app icon: a staircase of blocks with an orange one on top.
+
+### Changes
+
+- Esc no longer ends play mode: it frees the mouse, and Esc again or a click in the view takes it back. Going to another window does the same. Ctrl+P stops playing, as does the Stop playing button that shows while the mouse is free.
+- Large levels are much faster to look at and move around in. The view from above is drawn anew only when something in it changes, and the tree draws only the lines on screen.
+- The trail of where you walked no longer shows after playing. View > Show play trails brings it back, and Blockout remembers it.
 - Blockers no longer show in the realistic light of play mode. View > Hide blockers leaves them out of the views too, and `blockout-cli render --no-blockers` out of the pictures. Levels with more than 20 open with them hidden.
+- More than 20 problems of the same kind show as three and a count.
 - The checks know more ways: up ramps and steps made of blockers, off a lift at a floor between its ends, and from one jump pad to the next. A pickup in the air counts as reached when the player can jump or fly through it.
 - The checks are stricter about jumps, falls and throws: the whole body has to fit through, not only its middle.
+- The route goes around danger with room to spare, and jumps over it only when there is no other way.
 - The computer player steps off edges, runs up for long jumps, and goes back for another try after it misses one.
+
+### Fixes
+
+- A piece attached to the side of another no longer counts as floating.
 - A jump pad throws the player to the top of its arc from anywhere on it.
 
 ## 0.3.0 (2026-12-22)
