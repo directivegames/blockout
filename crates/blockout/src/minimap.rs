@@ -12,9 +12,9 @@ use crate::play::Play;
 use crate::style;
 
 /// The map's width and height, in points.
-const SIZE: f32 = 200.0;
+const SIZE: f32 = 300.0;
 /// How many metres it shows from side to side.
-const SPAN: f32 = 30.0;
+const SPAN: f32 = 50.0;
 
 /// Where a point is on the map; one that is off the map is at its edge.
 fn spot(map: Rect, player: Vec3, at: Vec3) -> (Pos2, bool) {
