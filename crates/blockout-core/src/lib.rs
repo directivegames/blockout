@@ -30,6 +30,7 @@ pub mod material;
 pub mod plan;
 pub mod quake;
 pub mod settings;
+pub mod transform;
 
 use std::path::PathBuf;
 

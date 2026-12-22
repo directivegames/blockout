@@ -231,7 +231,7 @@ fn the_room_tool_draws_a_room_and_a_build_checks_it() {
         panic!("the new room is selected")
     };
     assert_eq!((r.w, r.d, r.x, r.z), (6.0, 8.0, 23.0, -16.0));
-    assert_eq!(rig.ed().tool, Tool::Select);
+    assert_eq!(rig.ed().tool, Tool::Move);
     // The checks know about it: a room nobody can walk into.
     rig.ed().finish_checks();
     assert!(rig.ed().report.stats.reachable < 1.0);
@@ -494,7 +494,7 @@ fn the_checks_wait_for_ctrl_b() {
     build(&mut rig);
     assert!(!rig.ed().checks_old && rig.ed().report.route.is_none());
     assert!(rig.ed().scene_version > shapes, "the 3D view shows them");
-    assert_eq!(rig.ed().tool, Tool::Select, "B alone is the block tool");
+    assert_eq!(rig.ed().tool, Tool::Move, "B alone is the block tool");
 
     // The banner over the views builds too, and goes away.
     rig.ed().select(Some("cover_1"), false);
@@ -849,7 +849,7 @@ fn every_tool_makes_its_piece() {
             rig.drag(a, b);
         }
         made(&mut rig, kind);
-        assert_eq!(rig.ed().tool, Tool::Select);
+        assert_eq!(rig.ed().tool, Tool::Move);
     }
     assert_eq!(rig.ed().level.pieces.len(), 7);
     rig.ed().level.validate().unwrap();
@@ -1140,4 +1140,279 @@ fn lamps_light_play_mode_and_are_worked_out_again_after_a_change() {
     rig.tap(Key::Delete);
     rig.tap(Key::P);
     assert!(rig.frame.lit.is_none(), "it went with the lamp");
+}
+
+/// Two blocks of 2 m in an empty level: "a" in the middle, "b" 6 m east.
+fn two_blocks() -> Level {
+    let mut level = Level::new("t", Preset::Fps);
+    for (name, x) in [("a", 0.0), ("b", 6.0)] {
+        level.pieces.push(Piece::Block(Block {
+            name: name.into(),
+            x,
+            w: 2.0,
+            h: 2.0,
+            d: 2.0,
+            ..Block::default()
+        }));
+    }
+    level
+}
+
+impl Rig {
+    /// Where a point of the level is in the 3D view.
+    fn eye(&mut self, p: Vec3) -> Pos2 {
+        let rect = self.frame.view3d.expect("the 3D view was drawn");
+        let cam = crate::view3d::camera(&self.ed().orbit);
+        let lens = crate::gizmo::Lens::Eye { cam, rect };
+        lens.to_screen(p).expect("in front of the camera")
+    }
+
+    fn block(&mut self, name: &str) -> Block {
+        match self.ed().level.get(name) {
+            Some(Piece::Block(b)) => b.clone(),
+            other => panic!("{name} is a block, not {other:?}"),
+        }
+    }
+
+    fn undo(&mut self) {
+        self.mods = Modifiers::COMMAND;
+        self.tap(Key::Z);
+        self.mods = Modifiers::NONE;
+        self.step(1);
+    }
+}
+
+/// How the mouse goes along a handle that is 78 points long.
+const ON_HANDLE: f32 = 50.0;
+
+#[test]
+fn q_w_e_r_take_the_tools_in_hand_and_shift_r_draws_rooms() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    for (key, tool) in [
+        (Key::Q, Tool::Select),
+        (Key::W, Tool::Move),
+        (Key::E, Tool::Rotate),
+        (Key::R, Tool::Scale),
+    ] {
+        rig.tap(key);
+        assert_eq!(rig.ed().tool, tool);
+    }
+    rig.mods = Modifiers::SHIFT;
+    rig.tap(Key::R);
+    rig.mods = Modifiers::NONE;
+    assert_eq!(rig.ed().tool, Tool::Room);
+    rig.tap(Key::Escape);
+    assert_eq!(rig.ed().tool, Tool::Scale, "back to the tool from before");
+}
+
+#[test]
+fn an_arrow_moves_along_its_axis_only() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().plan.scale = 60.0;
+    rig.ed().select(Some("a"), false);
+    rig.step(1);
+    let from = rig.plan(0.0, 0.0) + vec2(ON_HANDLE, 0.0);
+    // 2.1 m east and 1 m south.
+    rig.drag(from, from + vec2(2.1 * 60.0, 60.0));
+    assert_eq!(position(rig.ed(), "a"), [2.0, 0.0, 0.0]);
+    assert_eq!(rig.ed().history.undo_label(), Some("Move a"));
+}
+
+#[test]
+fn the_up_arrow_in_the_3d_view_lifts_a_piece() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().layout = Layout::ThreeD;
+    rig.ed().select(Some("a"), false);
+    rig.step(2);
+    let c = rig.eye(Vec3::new(0.0, 1.0, 0.0));
+    let up = rig.eye(Vec3::new(0.0, 1.5, 0.0));
+    let on = c + (up - c).normalized() * ON_HANDLE;
+    let meter = rig.eye(Vec3::new(0.0, 2.0, 0.0)) - c;
+    rig.drag(on, on + meter * 1.5);
+    let [x, y, z] = position(rig.ed(), "a");
+    assert_eq!((x, z), (0.0, 0.0));
+    // A metre further up looks a little shorter.
+    assert!((1.25..=2.0).contains(&y), "lifted {y} m");
+}
+
+#[test]
+fn the_ring_turns_a_block_by_quarters() {
+    let mut level = two_blocks();
+    if let Piece::Block(b) = &mut level.pieces[0] {
+        b.d = 4.0;
+    }
+    let Some(mut rig) = Rig::new(level, None) else {
+        return;
+    };
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::E);
+    let c = rig.plan(0.0, 0.0);
+    rig.drag(c + vec2(0.0, -78.0), c + vec2(78.0, 10.0));
+    let b = rig.block("a");
+    assert_eq!((b.x, b.z, b.w, b.d), (0.0, 0.0, 4.0, 2.0));
+    rig.undo();
+    assert_eq!(rig.block("a").d, 4.0);
+}
+
+#[test]
+fn a_scale_bar_makes_one_side_larger_on_the_grid() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    rig.ed().plan.scale = 60.0;
+    rig.ed().select(Some("a"), false);
+    rig.tap(Key::R);
+    let from = rig.plan(0.0, 0.0) + vec2(0.0, ON_HANDLE);
+    rig.drag(from, from + vec2(0.0, 0.55 * 60.0));
+    let b = rig.block("a");
+    // Both edges went half a metre.
+    assert_eq!((b.w, b.h, b.d), (2.0, 2.0, 3.0));
+    assert_eq!((b.x, b.y, b.z), (0.0, 0.0, 0.0));
+}
+
+#[test]
+fn shift_and_a_drag_copies_and_ctrl_shift_d_goes_on_in_a_row() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    let (from, to) = (rig.plan(0.0, 0.0), rig.plan(0.0, 3.0));
+    rig.mods = Modifiers::SHIFT;
+    rig.drag(from, to);
+    rig.mods = Modifiers::NONE;
+    rig.step(1);
+    assert_eq!(rig.ed().level.pieces.len(), 3);
+    assert_eq!(position(rig.ed(), "a"), [0.0; 3], "the first one stays");
+    let copy = rig.ed().selection[0].clone();
+    assert_eq!(position(rig.ed(), &copy), [0.0, 0.0, 3.0]);
+    rig.mods = Modifiers::COMMAND | Modifiers::SHIFT;
+    rig.tap(Key::D);
+    rig.mods = Modifiers::NONE;
+    rig.step(1);
+    let copy = rig.ed().selection[0].clone();
+    assert_eq!(position(rig.ed(), &copy), [0.0, 0.0, 6.0]);
+    rig.undo();
+    rig.undo();
+    assert_eq!(rig.ed().level, two_blocks());
+}
+
+#[test]
+fn a_box_selects_what_it_touches_in_both_views() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    // So that there is room around the blocks.
+    rig.ed().plan.scale = 30.0;
+    rig.step(1);
+    let (from, to) = (rig.plan(-3.0, -3.0), rig.plan(0.0, 0.0));
+    rig.drag(from, to);
+    assert_eq!(rig.ed().selection, ["a"]);
+    // Shift adds.
+    let (from, to) = (rig.plan(4.0, -3.0), rig.plan(6.0, 0.0));
+    rig.mods = Modifiers::SHIFT;
+    rig.drag(from, to);
+    rig.mods = Modifiers::NONE;
+    rig.step(1);
+    assert_eq!(rig.ed().selection, ["a", "b"]);
+    assert_eq!(rig.ed().level, two_blocks(), "nothing moved");
+    rig.tap(Key::Escape);
+    rig.ed().layout = Layout::ThreeD;
+    rig.step(2);
+    let rect = rig.frame.view3d.unwrap().shrink(5.0);
+    rig.drag(rect.left_top(), rect.right_bottom());
+    assert_eq!(rig.ed().selection, ["a", "b"]);
+}
+
+#[test]
+fn a_box_inside_a_room_takes_the_things_in_it_and_not_the_room() {
+    let mut level = two_blocks();
+    level.pieces.push(Piece::Room(blockout_core::level::Room {
+        name: "hall".into(),
+        w: 20.0,
+        d: 20.0,
+        ..Default::default()
+    }));
+    let Some(mut rig) = Rig::new(level, None) else {
+        return;
+    };
+    let (from, to) = (rig.plan(-4.0, -4.0), rig.plan(8.0, 4.0));
+    rig.drag(from, to);
+    assert_eq!(rig.ed().selection, ["a", "b"]);
+    assert_eq!(position(rig.ed(), "hall"), [0.0; 3]);
+}
+
+#[test]
+fn holding_v_snaps_to_corners_and_holding_x_leaves_the_grid() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    // Off the grid, so only the corner explains where "a" ends up.
+    rig.ed().run(
+        "off",
+        vec![blockout_core::Command::Move {
+            names: vec!["b".into()],
+            by: [0.1, 0.0, 0.1],
+        }],
+    );
+    rig.ed().select(Some("a"), false);
+    rig.step(1);
+    // By its south-east part, to the south-west corner of "b".
+    let (from, to) = (rig.plan(0.6, 0.6), rig.plan(5.0, 1.0));
+    rig.key(Key::V, true);
+    rig.drag(from, to);
+    rig.key(Key::V, false);
+    rig.step(1);
+    let [x, y, z] = position(rig.ed(), "a");
+    assert!(
+        (x - 4.1).abs() < 0.001 && (z - 0.1).abs() < 0.001,
+        "{x} {z}"
+    );
+    assert_eq!(y, 0.0);
+    rig.undo();
+    rig.step(1);
+    let (from, to) = (rig.plan(0.6, 0.6), rig.plan(0.6, 2.7));
+    rig.key(Key::X, true);
+    rig.drag(from, to);
+    rig.key(Key::X, false);
+    rig.step(1);
+    let z = position(rig.ed(), "a")[2];
+    assert!((z - 2.1).abs() < 0.03, "{z}");
+}
+
+#[test]
+fn escape_gives_up_a_drag() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    let (from, to) = (rig.plan(0.0, 0.0), rig.plan(2.0, 2.0));
+    rig.press(from);
+    rig.events.push(Event::PointerMoved(from + vec2(12.0, 0.0)));
+    rig.step(1);
+    rig.events.push(Event::PointerMoved(to));
+    rig.step(2);
+    assert_ne!(position(rig.ed(), "a"), [0.0; 3]);
+    rig.tap(Key::Escape);
+    assert_eq!(rig.ed().level, two_blocks());
+    rig.release(to);
+    assert_eq!(rig.ed().level, two_blocks());
+    assert!(!rig.ed().history.can_undo());
+}
+
+#[test]
+fn a_click_on_the_shelf_takes_a_tool_and_a_second_one_puts_it_away() {
+    let Some(mut rig) = Rig::new(two_blocks(), None) else {
+        return;
+    };
+    // Two columns fit: "Room" is the first of the second group.
+    let view = rig.ed().plan_rect.unwrap();
+    let at = view.left_top() + vec2(44.0, 30.0 + 4.0 + 2.0 * 17.0 + 2.0 * 49.0 + 25.0);
+    rig.click(at);
+    assert_eq!(rig.ed().tool, Tool::Room);
+    rig.click(at);
+    assert_eq!(rig.ed().tool, Tool::Move);
 }

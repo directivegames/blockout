@@ -18,7 +18,7 @@ use crate::editor::{Editor, Layout, Tool};
 use crate::menu_keys::MenuKeys;
 use crate::perf::Perf;
 use crate::play::{Keys, Play};
-use crate::style::{self, marker_color};
+use crate::style;
 use crate::tree::Tree;
 
 /// Things the window itself must do.
@@ -152,30 +152,6 @@ pub struct Out {
     pub view3d: Option<egui::Rect>,
 }
 
-const TOOLS: [Tool; 21] = [
-    Tool::Select,
-    Tool::Room,
-    Tool::Block,
-    Tool::Ramp,
-    Tool::Stairs,
-    Tool::Pillar,
-    Tool::Opening,
-    Tool::Cut,
-    Tool::Brush,
-    Tool::Curve,
-    Tool::Lift,
-    Tool::JumpPad,
-    Tool::Teleporter,
-    Tool::Marker(MarkerType::Start),
-    Tool::Marker(MarkerType::Spawn),
-    Tool::Marker(MarkerType::Goal),
-    Tool::Marker(MarkerType::Checkpoint),
-    Tool::Marker(MarkerType::Enemy),
-    Tool::Marker(MarkerType::Pickup),
-    Tool::Lamp,
-    Tool::Note,
-];
-
 pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
     let mut out = Out {
         actions: Vec::new(),
@@ -187,6 +163,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
     if ui.input(|i| i.key_pressed(egui::Key::F3)) {
         s.toggle_fps();
     }
+    let typing = ui.ctx().egui_wants_keyboard_input();
+    let other_way = !typing && ui.input(|i| i.key_down(egui::Key::X) && !i.modifiers.command);
+    s.ed.snapping = s.ed.snap != other_way;
     if s.play.is_some() {
         let rect = ui.available_rect_before_wrap();
         play_ui(ui, s, &mut out);
@@ -202,11 +181,10 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         keys(ui, s, &mut out);
     }
     menu(ui, s, keys_on, &mut out);
-    toolbar(ui, s);
+    options_bar(ui, s);
     status_bar(ui, s, &mut out);
     problems_panel(ui, &mut s.ed);
-    s.tree.show(ui, &mut s.ed);
-    properties_panel(ui, &mut s.ed);
+    side_panel(ui, s);
 
     let rect = ui.available_rect_before_wrap();
     if s.ed.layout == Layout::Split {
@@ -243,7 +221,12 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
     if ed.frame_pending {
         ed.frame_pending = false;
         if let Some(r) = rp {
-            crate::plan_view::frame(ed, r);
+            // Without a 3D view the tools float over the plan.
+            let covered = match r3 {
+                Some(_) => 0.0,
+                None => crate::shelf::covers(r, s.settings.tool_names),
+            };
+            crate::plan_view::frame(ed, r, covered);
         }
         crate::view3d::frame(ed);
     }
@@ -261,7 +244,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         view_label(
             ui,
             title(r),
-            "3D  ·  drag to orbit or move, right-drag + WASD to fly, wheel to zoom",
+            "3D  ·  Alt+drag to turn the view, right-drag + WASD to fly, wheel to zoom",
         );
     }
     if let Some(r) = rp {
@@ -289,9 +272,12 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
     if let Some(b) = banner {
         not_built_banner(ui, b, ed);
     }
+    // The tools float over the 3D view, or over the plan without one.
+    let under = r3.or(rp).unwrap_or(rect);
+    let shelf = crate::shelf::show(ui, title(under), &mut s.ed, s.settings.tool_names);
     if s.settings.show_fps {
-        // In the corner of the 3D view, or of the plan without one.
-        s.perf.show(ui, r3.or(rp).unwrap_or(rect));
+        // In the corner beside the tools.
+        s.perf.show(ui, under.with_min_x(shelf.right()));
     }
     out.view3d = r3;
     if s.help {
@@ -479,6 +465,13 @@ fn view_label(ui: &egui::Ui, r: egui::Rect, text: &str) {
 fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     let typing = ui.ctx().egui_wants_keyboard_input();
     let ed = &mut s.ed;
+    if ed.drag.is_some() {
+        // Half-way through a drag, only giving it up makes sense.
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            ed.cancel_drag();
+        }
+        return;
+    }
     let (cmd, shift) = ui.input(|i| (i.modifiers.command, i.modifiers.shift));
     let pressed = |k: egui::Key| ui.input(|i| i.key_pressed(k));
     if cmd {
@@ -502,7 +495,11 @@ fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
             ed.build_checks();
         }
         if pressed(egui::Key::D) && !typing {
-            ed.duplicate_selection();
+            if shift {
+                ed.duplicate_again();
+            } else {
+                ed.duplicate_selection();
+            }
         }
         if pressed(egui::Key::E) {
             out.actions.push(Action::Export);
@@ -523,8 +520,8 @@ fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         }
     }
     if pressed(egui::Key::Escape) {
-        if ed.tool != Tool::Select {
-            ed.tool = Tool::Select;
+        if !ed.tool.is_hand() {
+            ed.put_down();
         } else {
             ed.select(None, false);
         }
@@ -566,18 +563,28 @@ fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
             }
         }
     }
+    // With the right button down, W, E and Q fly.
+    let flying = ui.input(|i| i.pointer.secondary_down());
     let tools = [
         (egui::Key::Q, Tool::Select),
-        (egui::Key::R, Tool::Room),
+        (egui::Key::W, Tool::Move),
+        (egui::Key::E, Tool::Rotate),
+        (egui::Key::R, if shift { Tool::Room } else { Tool::Scale }),
         (egui::Key::B, Tool::Block),
         (egui::Key::T, Tool::Stairs),
         (egui::Key::G, Tool::Ramp),
         (egui::Key::O, Tool::Opening),
     ];
     for (k, t) in tools {
-        if pressed(k) {
-            ed.tool = t;
+        if pressed(k) && !flying {
+            ed.pick(t);
         }
+    }
+    if pressed(egui::Key::OpenBracket) {
+        ed.change_grid(0.5);
+    }
+    if pressed(egui::Key::CloseBracket) {
+        ed.change_grid(2.0);
     }
     let layouts = [
         (egui::Key::Num1, Layout::Split),
@@ -601,6 +608,7 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
     let mut toggle_fps = false;
     let mut toggle_trails = false;
     let mut toggle_materials = false;
+    let mut toggle_names = false;
     egui::Panel::top("menu")
         .frame(
             egui::Frame::new()
@@ -656,6 +664,9 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                     if item(ui, nav, "Duplicate", "Ctrl+D") {
                         ed.duplicate_selection();
                     }
+                    if item(ui, nav, "Duplicate Again", "Ctrl+Shift+D") {
+                        ed.duplicate_again();
+                    }
                     if item(ui, nav, "Delete", "Del") {
                         ed.delete_selection();
                     }
@@ -687,6 +698,9 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                     if changed {
                         ed.scene_version += 1;
                     }
+                    let mut on = s.settings.tool_names;
+                    let show = ui.checkbox(&mut on, "Show the names of tools");
+                    toggle_names = nav.item(ui, show).changed();
                     let mut on = s.settings.materials;
                     let show = ui.checkbox(&mut on, "Show materials  (F4)");
                     toggle_materials = nav.item(ui, show).changed();
@@ -738,6 +752,10 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
     if toggle_materials {
         s.toggle_materials();
     }
+    if toggle_names {
+        s.settings.tool_names = !s.settings.tool_names;
+        s.save_settings();
+    }
     if toggle_trails {
         s.settings.show_trails = !s.settings.show_trails;
         s.save_settings();
@@ -768,7 +786,8 @@ fn build_button(ui: &mut egui::Ui, ed: &mut Editor) {
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, s: &mut Session) {
+/// Under the menu: the tool in hand, the grid, and what the views show.
+fn options_bar(ui: &mut egui::Ui, s: &mut Session) {
     let mut toggle_materials = false;
     let materials = s.settings.materials;
     let ed = &mut s.ed;
@@ -777,20 +796,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut Session) {
         .frame(egui::Frame::new().fill(look.title_bar).inner_margin(egui::Margin::symmetric(8, 5)))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                for t in TOOLS {
-                    let on = ed.tool == t;
-                    let text = RichText::new(t.label());
-                    let text = match t {
-                        Tool::Marker(m) => text.color(marker_color(m, look.dark)),
-                        _ => text,
-                    };
-                    if ui.selectable_label(on, text).on_hover_text(t.hint()).clicked() {
-                        ed.tool = t;
-                    }
-                    if matches!(t, Tool::Select | Tool::Cut | Tool::Curve | Tool::Teleporter) {
-                        ui.separator();
-                    }
-                }
+                grid_options(ui, ed);
                 ui.separator();
                 let some = !ed.level.materials.is_empty();
                 let button = egui::Button::selectable(materials && some, "Materials");
@@ -821,6 +827,27 @@ fn toolbar(ui: &mut egui::Ui, s: &mut Session) {
     if toggle_materials {
         s.toggle_materials();
     }
+}
+
+/// The grid that drags go by.
+fn grid_options(ui: &mut egui::Ui, ed: &mut Editor) {
+    ui.checkbox(&mut ed.snap, "Snap to grid").on_hover_text(
+        "Move, scale and draw in steps of the grid, and turn in steps of 15°. \
+         Hold X while you drag for the opposite. Hold V to snap to the corners of other pieces.",
+    );
+    let metres = |g: f32| format!("{g} m");
+    egui::ComboBox::from_id_salt("grid step")
+        .width(72.0)
+        .selected_text(metres(ed.level.grid))
+        .show_ui(ui, |ui| {
+            for g in [0.125, 0.25, 0.5, 1.0, 2.0, 4.0] {
+                if ui.selectable_label(ed.level.grid == g, metres(g)).clicked() {
+                    ed.set_grid(g);
+                }
+            }
+        })
+        .response
+        .on_hover_text("The step of the grid. [ and ] make it finer and coarser.");
 }
 
 fn status_bar(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
@@ -898,7 +925,7 @@ fn hint(ed: &Editor) -> String {
         return hint.into();
     }
     match ed.floor_shown().map(|f| &ed.floors.list()[f]) {
-        Some(f) if ed.tool != Tool::Select => {
+        Some(f) if !ed.tool.is_hand() => {
             format!("{hint} It goes on {}, at {} m.", f.name, f.y)
         }
         Some(_) if ed.selection.is_empty() => {
@@ -992,12 +1019,16 @@ fn problems_panel(ui: &mut egui::Ui, ed: &mut Editor) {
         });
 }
 
-fn properties_panel(ui: &mut egui::Ui, ed: &mut Editor) {
-    egui::Panel::right("properties")
+/// At the right: the level as a tree, and under it the settings of what is
+/// selected there.
+fn side_panel(ui: &mut egui::Ui, s: &mut Session) {
+    egui::Panel::right("side")
         .resizable(true)
-        .default_size(260.0)
+        .default_size(270.0)
         .size_range(220.0..=420.0)
         .show(ui, |ui| {
+            s.tree.show(ui, &mut s.ed);
+            let ed = &mut s.ed;
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -1525,11 +1556,17 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                 .striped(true)
                 .show(ui, |ui| {
                     let rows = [
+                        ("Q W E R", "select, move, rotate, scale"),
                         ("Click", "select (Shift adds)"),
-                        ("Drag a piece", "move it, on the grid"),
+                        ("Drag from empty space or a floor", "draw a box to select"),
+                        ("With W: drag a piece or an arrow", "move it"),
+                        ("Shift+drag", "copy instead of move"),
+                        ("Hold V, hold X", "snap to corners, leave the grid"),
+                        ("[ and ]", "a finer, a coarser grid"),
+                        ("Esc while dragging", "put it back"),
                         ("Plan: drag a handle", "resize"),
-                        ("Plan: right-drag, wheel", "pan, zoom"),
-                        ("3D: drag empty space", "orbit"),
+                        ("Plan: right-drag or Alt+drag, wheel", "pan, zoom"),
+                        ("3D: Alt+drag", "turn the view around"),
                         ("3D: right-drag + WASD/QE", "fly (Shift: faster)"),
                         ("3D: middle-drag", "pan"),
                         ("Arrows, PgUp/PgDn", "nudge by the grid (Shift: 1 m)"),
@@ -1539,8 +1576,8 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                         ("In the tree: Del, right-click", "delete a piece or a floor"),
                         ("Ctrl+B", "build: run the checks"),
                         (
-                            "Q R B T G O",
-                            "select, room, block, stairs, ramp, door tools",
+                            "Shift+R, B T G O",
+                            "draw a room; a block, stairs, a ramp, a door",
                         ),
                         ("1 2 3", "3D and plan, 3D only, plan only"),
                         (
@@ -1550,7 +1587,11 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                         ("F", "frame the selection"),
                         ("F3", "show or hide the FPS"),
                         ("F4", "turn materials on or off"),
-                        ("Ctrl+D, Del", "duplicate, delete"),
+                        (
+                            "Ctrl+D, Ctrl+Shift+D",
+                            "duplicate; again, as far as the last",
+                        ),
+                        ("Del", "delete"),
                         (
                             "Alt or F10, Alt+letter",
                             "open the menus (arrows, Enter, Esc)",

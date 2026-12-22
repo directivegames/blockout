@@ -38,22 +38,32 @@ Everything is kept in one text file, `name.blockout.json`, one piece per line, s
 
 To start with a finished level, download [demo.blockout.json](examples/demo.blockout.json) and open it with File > Open.
 
-The window shows the level in 3D and from above, side by side. The tree on the left lists the floors, the pieces on each, and the doors and windows of each room; the selected piece's settings are on the right; problems and notes are at the bottom, numbered as on the map.
+The window shows the level in 3D and from above, side by side. The shelf over the 3D view has the tools, each with a picture of what it does, its name and its key; rest the mouse on one to read more. The tree at the right lists the floors, the pieces on each, and the doors and windows of each room; the selected piece's settings are under it; problems and notes are at the bottom, numbered as on the map.
 
 | Do this | To |
 | --- | --- |
 | Click; Shift+click | select; add to the selection |
-| Drag a piece | move it (it snaps to the grid) |
+| Drag from empty space, or from the floor of a room | draw a box to select what it touches |
+| Q, W, E, R | select only, move, rotate, scale: the selection gets handles for it, in both views |
+| W, then drag an arrow, or the piece itself | move it (it snaps to the grid) |
+| E, then drag the ring | turn it: boxes, stairs and rooms with their doors by 90°, brushes, arches, pillars, lamps and markers by 15° |
+| R, then drag a bar, or the middle | make one side larger, or all of them |
+| Shift+drag | copy instead of move |
+| Ctrl+Shift+D | copy again, as far on as the last copy |
+| Hold V while dragging | snap to the corners of other pieces |
+| Hold X while dragging | leave the grid (or keep to it, with Snap to grid off) |
+| [ and ] | a finer, a coarser grid |
+| Esc while dragging | put it back |
 | From above: drag a square handle | resize |
-| From above: right-drag, mouse wheel | move the view, zoom |
-| In 3D: drag empty space | turn the view around the level |
+| From above: right-drag or Alt+drag, mouse wheel | move the view, zoom |
+| In 3D: Alt+drag | turn the view around the level |
 | In 3D: hold the right button and use WASD, Q, E | fly (Shift: faster) |
 | Arrow keys, Page Up, Page Down | nudge by one grid step (Shift: 1 m) |
 | Page Up, Page Down with nothing selected | go one floor up or down |
 | In the tree: click, double-click | go to a piece or a floor; also frame it |
 | In the tree: arrow keys, Enter | walk it, open and close lines; frame what you are at |
 | In the tree: right-click, Delete | the menu; delete a piece or a floor |
-| Pick a tool on the toolbar, then drag from above | draw a room, block, ramp, stairs or hole |
+| Pick a tool on the shelf, then drag from above | draw a room, block, ramp, stairs or hole (Shift+R, B, G, T; O for a door) |
 | Lamp tool, then click from above | hang a lamp, 2.5 m above the floor |
 | Door tool, then click a wall from above | cut a door |
 | From above: drag the round handle of a jump pad, teleporter or lift | set where it takes the player |
@@ -97,11 +107,11 @@ The tree holds the level's floors, the highest first, with their pieces under th
 - Stairs drawn where there is a floor above reach up to it. Cut a hole in the upper floor over them with the Hole tool, so the player can get through.
 - The strip under the view from above shows all floors from the side. Click one to go to it.
 
-A level can have materials: pictures on its pieces, such as stone or metal. The Materials button on the toolbar (or F4) switches between them and the plain colours, and Blockout remembers it. Select a piece to pick another material for it. The pictures are in a `textures` folder beside the level file, so keep the two together. The view from above, lifts, and the `.glb` export stay in plain colours.
+A level can have materials: pictures on its pieces, such as stone or metal. The Materials button under the menu (or F4) switches between them and the plain colours, and Blockout remembers it. Select a piece to pick another material for it. The pictures are in a `textures` folder beside the level file, so keep the two together. The view from above, lifts, and the `.glb` export stay in plain colours.
 
 A level can have lamps. The Lamp tool hangs one, and its settings are its colour, its brightness one metre away, and its beam: 0 shines all around, and more is a cone, such as 60° for a spotlight. A lamp shows its light when you play with the realistic light. Walls and furniture throw soft shadows of it, and lit walls and floors throw a little light back, so a shadow is not black. Things thinner than 0.4 m, such as bars, throw no shadow of a lamp. The checks name closed rooms that no light gets to. Blockout works the light out when you start to play, which takes up to a few seconds in a very large level. In a level without lamps there is daylight everywhere.
 
-"Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
+"Cut plan at" under the menu hides what is above a height in the view from above, to see under a ledge or a bridge.
 
 ### Shapes, lifts, jump pads and teleporters
 

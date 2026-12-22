@@ -25,6 +25,8 @@ pub struct Frame {
     egui_renderer: egui_wgpu::Renderer,
     renderer: Renderer,
     pub s: Session,
+    /// Where the 3D view was drawn last, in points.
+    pub view3d: Option<egui::Rect>,
     /// What the 3D scene was last built from.
     built_for: Option<(u64, bool, bool, bool, bool, Backdrop)>,
     lamps: Lamps,
@@ -101,6 +103,7 @@ impl Frame {
                 menu_keys: Default::default(),
                 tree: Tree::default(),
             },
+            view3d: None,
             built_for: None,
             lamps: Lamps::default(),
             lit: None,
@@ -240,6 +243,7 @@ impl Frame {
         let mut full = ctx.run_ui(raw, |ui| {
             out = ui::draw(ui, &mut self.s);
         });
+        self.view3d = out.view3d;
         let mut actions = Vec::new();
         for a in out.actions {
             match a {

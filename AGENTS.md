@@ -10,6 +10,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
   - `level.rs`: the file format (`*.blockout.json`, one piece per line) and the player sizes.
   - `command.rs`: the only way anything changes a level: the app, undo, the command line and the MCP server all go through `apply`. `History` is undo and redo.
   - `checkpoint.rs`: copies of a level file to go back to, and undo for changes from outside the app, in `.checkpoints` beside the file.
+  - `transform.rs`: turning and scaling pieces, their sizes and corners.
   - `group.rs`: ready-made groups of pieces (stairway, railing, torch, portals, a room beside another), added by the `build` command.
   - `floor.rs`: the floors (storeys) of a level, and which one a piece is on.
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out. `hull.rs`: free-form solids and curved sheets.
@@ -24,7 +25,8 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
 - `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`, `import.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
 - `crates/blockout`: the app.
   - `editor.rs`: the open level, selection, undo, saving, reloading when the file changes on disk. The checks run only when asked (`build_checks`, the Build button), on their own thread; `checks_old` says the level changed since. `finish_checks` runs them and waits, in tests.
-  - `ui.rs`: the panels and keys. `tree.rs`: the floors and pieces at the left. `icons.rs`: their icons. `menu_keys.rs`: the menus by keyboard. `plan_view.rs`: the top view and its tools. `side_view.rs`: the floors from the side. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode. `lamps.rs`: works out the light of its lamps, on its own thread. `minimap.rs`: its map. `perf.rs`: the FPS counter.
+  - `gizmo.rs`: the handles that move, rotate and scale the selection, snapping, and box selection, for both views (`Lens` tells them apart). `shelf.rs`: the tool shelf. `tool_icons.rs`: its pictures.
+  - `ui.rs`: the panels and keys. `tree.rs`: the floors and pieces at the right, above the settings. `icons.rs`: their icons. `menu_keys.rs`: the menus by keyboard. `plan_view.rs`: the top view and its tools. `side_view.rs`: the floors from the side. `view3d.rs`: the 3D view's mouse. `play.rs`: play mode. `lamps.rs`: works out the light of its lamps, on its own thread. `minimap.rs`: its map. `perf.rs`: the FPS counter.
   - `frame.rs`: one frame (egui, then the 3D view under it). `app.rs`: the window. `tests.rs`: the app driven by made-up mouse and keys.
 - `app-spec.rs`: the app as the updater and the packager know it (`dg-update` and `dg-dist` from [dg-app-kit](https://github.com/directivegames/dg-app-kit)).
 - `xtask`: `cargo xtask dist` builds the installer for this platform in `target/dist`.
@@ -53,7 +55,7 @@ To see the app without a person at the screen, draw it into an image:
 cargo run -p blockout -- examples/demo.blockout.json --screenshot target/shot.png
 ```
 
-`--layout split|3d|plan`, `--select <piece>`, `--floor <name>`, `--play`, `--third-person`, `--flat`, `--no-materials` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
+`--layout split|3d|plan`, `--select <piece>`, `--tool <name>`, `--floor <name>`, `--play`, `--third-person`, `--flat`, `--no-materials` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
 
 ## Rules
 

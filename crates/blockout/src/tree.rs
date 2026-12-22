@@ -1,4 +1,4 @@
-//! The level as a tree, at the left of the window: its floors, the pieces
+//! The level as a tree, at the top right of the window: its floors, the pieces
 //! on each, and the doors and windows of each room. It shows where you are
 //! and goes where you click. After a click in it the arrow keys walk it.
 
@@ -200,10 +200,12 @@ impl Tree {
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, ed: &mut Editor) {
-        let panel = egui::Panel::left("pieces")
+        // The settings of what is selected keep some room under it.
+        let most = (ui.available_height() - 120.0).max(120.0);
+        let panel = egui::Panel::top("pieces")
             .resizable(true)
-            .default_size(220.0)
-            .size_range(160.0..=400.0)
+            .default_size(ui.available_height() * 0.5)
+            .size_range(100.0..=most)
             .show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {

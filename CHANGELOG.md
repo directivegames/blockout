@@ -3,6 +3,30 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
+## Unreleased
+
+### New
+
+- A tool shelf that floats over the 3D view, in place of the row of words: every tool is a picture of what it does, with its name and key. View > Show the names of tools makes it smaller.
+- Handles to move, rotate and scale the selection, in the 3D view and from above, on the keys other 3D programs use: Q selects, W moves, E rotates, R scales.
+- Drag a box to select several pieces, in both views.
+- Shift+drag copies pieces. Ctrl+Shift+D makes the next copy just as far on, for rows.
+- Snapping: hold V to snap to the corners of other pieces, or X to leave the grid. The grid's step is on the bar under the menu, and on [ and ].
+- While you drag, the distance, angle or size shows beside the mouse. Esc puts everything back.
+- The commands `rotate` and `scale`, for the command line and AI agents.
+- `--tool` picks a tool for `blockout --screenshot`.
+
+### Changes
+
+- The tree of floors and pieces is at the right, above the settings of what is selected in it. The views get the room it had.
+- R scales. The room tool is now Shift+R.
+- In the 3D view, Alt+drag turns the view around the level. A drag from empty space or the floor of a room draws a box to select. Alt with the right button zooms.
+- To move a room, select it first, then drag it.
+
+### Fixes
+
+- A door that is selected together with its room no longer slides along the wall when both move, and is not copied twice.
+
 ## 0.5.0 (2026-12-22)
 
 Better checks that say why and what to do, soft lamp shadows, and a much easier tool for AI agents.

@@ -11,6 +11,7 @@ use crate::floor::{Floor, Floors, LEAST_APART, round};
 use crate::group::Group;
 use crate::level::{Level, Piece, Player, Preset};
 use crate::material::Material;
+use crate::transform::{goes_with_room, rotate, scale};
 
 /// One edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -43,7 +44,27 @@ pub enum Command {
         fields: Map<String, Value>,
     },
     /// Move pieces by `[x, y, z]` metres. An opening slides along its wall.
+    /// One in a room that moves too goes with the room.
     Move { names: Vec<String>, by: [f32; 3] },
+    /// Turn pieces by `degrees`, clockwise seen from above, about the point
+    /// `[x, z]`, or without `about` about the middle of them all. Openings
+    /// turn with their room. Brushes, curves, pillars, markers, lamps and
+    /// notes turn by any angle, everything else by 90, 180 or 270.
+    Rotate {
+        names: Vec<String>,
+        degrees: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<[f32; 2]>,
+    },
+    /// Make pieces larger or smaller by `[x, y, z]`: `[2, 1, 1]` is twice as
+    /// wide. They grow from the point `about`, or without it from the middle
+    /// of their bottom. The doors of a room keep their size.
+    Scale {
+        names: Vec<String>,
+        by: [f32; 3],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<[f32; 3]>,
+    },
     /// Delete pieces. Deleting a room deletes its openings.
     Delete { names: Vec<String> },
     /// Rename a piece. Openings follow a renamed room.
@@ -117,6 +138,8 @@ impl Command {
             Command::Clear => "Delete everything".into(),
             Command::Set { name, .. } => format!("Change {name}"),
             Command::Move { names, .. } => format!("Move {}", list(names)),
+            Command::Rotate { names, .. } => format!("Rotate {}", list(names)),
+            Command::Scale { names, .. } => format!("Scale {}", list(names)),
             Command::Delete { names } => format!("Delete {}", list(names)),
             Command::Rename { name, to } => format!("Rename {name} to {to}"),
             Command::Duplicate { names, .. } => format!("Duplicate {}", list(names)),
@@ -341,9 +364,29 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
         Command::Move { names, by } => {
             for name in names {
                 let i = index(level, name)?;
-                level.pieces[i].translate(*by);
+                if !goes_with_room(level, name, names) {
+                    level.pieces[i].translate(*by);
+                }
                 out.changed.push(name.clone());
             }
+        }
+        Command::Rotate {
+            names,
+            degrees,
+            about,
+        } => {
+            for name in names {
+                index(level, name)?;
+            }
+            rotate(level, names, *degrees, *about)?;
+            out.changed.extend(names.iter().cloned());
+        }
+        Command::Scale { names, by, about } => {
+            for name in names {
+                index(level, name)?;
+            }
+            scale(level, names, *by, *about)?;
+            out.changed.extend(names.iter().cloned());
         }
         Command::Delete { names } => {
             for name in names {
@@ -386,6 +429,9 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
         Command::Duplicate { names, by } => {
             for name in names {
                 let i = index(level, name)?;
+                if goes_with_room(level, name, names) {
+                    continue;
+                }
                 let mut copy = level.pieces[i].clone();
                 let new_name = level.unique_name(name);
                 *copy.name_mut() = new_name.clone();

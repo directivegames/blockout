@@ -1,27 +1,29 @@
 //! The 3D view's mouse and keys while editing: orbit, pan, zoom, fly,
-//! pick, and drag pieces across the floor.
+//! pick, draw a box around pieces, and drag them or their handles.
 
-use blockout_core::command::Command;
 use blockout_core::geom::piece_bounds;
-use blockout_core::level::snap;
+use blockout_core::level::Piece;
 use blockout_render::Camera;
-use egui::{PointerButton, Rect, Sense};
-use glam::{Vec2, Vec3};
+use egui::{PointerButton, Pos2, Rect, Sense};
+use glam::Vec3;
 
 use crate::editor::{Editor, Orbit, Tool};
+use crate::gizmo::{self, Grab, Lens};
+use crate::style;
 
 /// A drag in the 3D view.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Drag3 {
     Orbit,
     Pan,
     /// Flying with the right button held: WASD moves, the mouse looks.
     Look,
-    /// Moving the selection across the plane at `height`, from `start`.
-    Move {
-        start: Vec3,
-        height: f32,
-    },
+    /// Alt and the right button: nearer and further away.
+    Zoom,
+    /// Moving, turning or scaling the selection.
+    Grab(Grab),
+    /// A box around pieces, from here.
+    Box(Pos2),
 }
 
 pub fn camera(orbit: &Orbit) -> Camera {
@@ -34,26 +36,12 @@ pub fn camera(orbit: &Orbit) -> Camera {
     }
 }
 
-fn ndc(rect: Rect, p: egui::Pos2) -> Vec2 {
-    Vec2::new(
-        (p.x - rect.left()) / rect.width() * 2.0 - 1.0,
-        1.0 - (p.y - rect.top()) / rect.height() * 2.0,
-    )
-}
-
-/// Where the ray through `p` meets the level plane at `height`.
-fn on_plane(cam: &Camera, rect: Rect, p: egui::Pos2, height: f32) -> Option<Vec3> {
-    let (o, d) = cam.ray(ndc(rect, p), rect.aspect_ratio());
-    if d.y.abs() < 1e-4 {
-        return None;
-    }
-    let t = (height - o.y) / d.y;
-    (t > 0.0).then(|| o + d * t)
-}
-
 pub fn interact(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
     let resp = ui.interact(rect, egui::Id::unique("view3d"), Sense::click_and_drag());
-    let cam = camera(&ed.orbit);
+    let lens = Lens::Eye {
+        cam: camera(&ed.orbit),
+        rect,
+    };
     let (pointer, shift, alt, dt) = ui.input(|i| {
         (
             i.pointer.clone(),
@@ -75,39 +63,23 @@ pub fn interact(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         ed.drag3 = Some(
             if pointer.button_down(PointerButton::Middle) || (pointer.secondary_down() && shift) {
                 Drag3::Pan
+            } else if pointer.secondary_down() && alt {
+                Drag3::Zoom
             } else if pointer.secondary_down() {
                 Drag3::Look
-            } else if alt || ed.tool != Tool::Select {
+            } else if alt || !ed.tool.is_hand() {
                 Drag3::Orbit
             } else {
-                let (o, d) = cam.ray(ndc(rect, start), rect.aspect_ratio());
-                match ed.piece_at_ray(o, d) {
-                    Some(hit) => {
-                        if !ed.selection.contains(&hit) {
-                            ed.select(Some(&hit), shift);
-                        }
-                        let height = ed
-                            .level
-                            .get(&hit)
-                            .and_then(|p| piece_bounds(&ed.level, p))
-                            .map_or(0.0, |b| b.min.y);
-                        match on_plane(&cam, rect, start, height) {
-                            Some(start) => {
-                                let label = format!("Move {}", ed.selection.join(", "));
-                                ed.begin_drag(&label);
-                                Drag3::Move { start, height }
-                            }
-                            None => Drag3::Orbit,
-                        }
-                    }
-                    None => Drag3::Orbit,
+                match grab(ed, &lens, start, shift) {
+                    Some(grab) => Drag3::Grab(grab),
+                    None => Drag3::Box(start),
                 }
             },
         );
     }
 
     let delta = pointer.delta();
-    match ed.drag3 {
+    match ed.drag3.clone() {
         Some(Drag3::Orbit) => {
             ed.orbit.yaw += delta.x * 0.008;
             ed.orbit.pitch = (ed.orbit.pitch - delta.y * 0.008).clamp(-1.55, 1.2);
@@ -144,38 +116,85 @@ pub fn interact(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             let up = right.cross(ed.orbit.forward()).normalize_or_zero();
             ed.orbit.target += (-right * delta.x + up * delta.y) * k;
         }
-        Some(Drag3::Move { start, height }) => {
-            if let Some(p) = pointer.latest_pos()
-                && let Some(now) = on_plane(&cam, rect, p, height)
-            {
-                let g = ed.level.grid;
-                let d = now - start;
-                let by = [snap(d.x, g), 0.0, snap(d.z, g)];
-                let names = ed.selection.clone();
-                ed.drag_to(&[Command::Move { names, by }]);
+        Some(Drag3::Zoom) => {
+            let k = ((delta.y - delta.x) * 0.006).exp();
+            ed.orbit.distance = (ed.orbit.distance * k).clamp(0.5, 2000.0);
+        }
+        Some(Drag3::Grab(grab)) => {
+            if let Some(p) = pointer.latest_pos() {
+                let to_corner = ui.input(|i| i.key_down(egui::Key::V));
+                gizmo::drag(ed, &lens, &grab, p, to_corner);
             }
         }
-        None => {}
+        Some(Drag3::Box(_)) | None => {}
     }
     if ed.drag3.is_some() && !pointer.any_down() {
-        if let Some(Drag3::Move { .. }) = ed.drag3 {
-            ed.end_drag();
+        match (ed.drag3.take(), pointer.latest_pos()) {
+            (Some(Drag3::Grab(_)), _) => ed.end_drag(),
+            (Some(Drag3::Box(from)), Some(to)) => {
+                let names = gizmo::in_box(ed, &lens, Rect::from_two_pos(from, to));
+                ed.select_box(names, shift);
+            }
+            _ => {}
         }
-        ed.drag3 = None;
     }
 
     if resp.clicked_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
+        && gizmo::hit(ed, &lens, p).is_none()
     {
-        let (o, d) = cam.ray(ndc(rect, p), rect.aspect_ratio());
-        match ed.tool {
-            Tool::Select => {
-                let hit = ed.piece_at_ray(o, d);
-                ed.select(hit.as_deref(), shift);
-            }
-            _ => ed.say("Place new pieces in the plan view."),
+        if ed.tool.is_hand() {
+            let (o, d) = lens.ray(p);
+            let hit = ed.piece_at_ray(o, d);
+            ed.select(hit.as_deref(), shift);
+        } else {
+            ed.say("Place new pieces in the plan view.");
         }
     }
+
+    let look = style::look(ui.ctx());
+    let painter = ui.painter_at(rect);
+    let held = match &ed.drag3 {
+        Some(Drag3::Grab(grab)) => Some(grab),
+        _ => None,
+    };
+    let mouse = pointer.latest_pos();
+    gizmo::paint(
+        &painter,
+        ed,
+        &lens,
+        held,
+        resp.hover_pos().or(held.and(mouse)),
+    );
+    if held.is_some() {
+        gizmo::paint_words(&painter, ed, mouse, &look);
+    }
+    if let (Some(Drag3::Box(from)), Some(to)) = (&ed.drag3, mouse) {
+        gizmo::paint_box(&painter, *from, to, &look);
+    }
+}
+
+/// Takes hold of the handle or the piece at `p`, if a drag there moves
+/// something.
+fn grab(ed: &mut Editor, lens: &Lens, p: Pos2, shift: bool) -> Option<Grab> {
+    if let Some(handle) = gizmo::hit(ed, lens, p) {
+        return gizmo::grab(ed, lens, handle, p, shift);
+    }
+    if ed.tool != Tool::Move {
+        return None;
+    }
+    let (o, d) = lens.ray(p);
+    let hit = ed.piece_at_ray(o, d)?;
+    if !ed.selection.contains(&hit) {
+        // The floor of a room is where a box around things in it begins.
+        if matches!(ed.level.get(&hit), Some(Piece::Room(_))) {
+            return None;
+        }
+        ed.select(Some(&hit), shift);
+    }
+    let piece = ed.level.get(&hit)?;
+    let height = piece_bounds(&ed.level, piece)?.min.y;
+    gizmo::grab_pieces(ed, lens, height, p, shift)
 }
 
 /// Frames `b` (or the whole level) in the 3D view, keeping the angle.

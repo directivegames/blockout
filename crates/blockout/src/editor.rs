@@ -16,7 +16,11 @@ use glam::{Vec2, Vec3};
 /// What a click or drag in a view does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
+    /// Only selects.
     Select,
+    Move,
+    Rotate,
+    Scale,
     Room,
     Block,
     Ramp,
@@ -38,6 +42,9 @@ impl Tool {
     pub fn label(self) -> &'static str {
         match self {
             Tool::Select => "Select",
+            Tool::Move => "Move",
+            Tool::Rotate => "Rotate",
+            Tool::Scale => "Scale",
             Tool::Room => "Room",
             Tool::Block => "Block",
             Tool::Ramp => "Ramp",
@@ -62,6 +69,27 @@ impl Tool {
         }
     }
 
+    /// The tool works on the pieces there are; the others make new ones.
+    pub fn is_hand(self) -> bool {
+        matches!(self, Tool::Select | Tool::Move | Tool::Rotate | Tool::Scale)
+    }
+
+    /// The key that picks it, as shown.
+    pub fn key(self) -> Option<&'static str> {
+        Some(match self {
+            Tool::Select => "Q",
+            Tool::Move => "W",
+            Tool::Rotate => "E",
+            Tool::Scale => "R",
+            Tool::Room => "Shift+R",
+            Tool::Block => "B",
+            Tool::Stairs => "T",
+            Tool::Ramp => "G",
+            Tool::Opening => "O",
+            _ => return None,
+        })
+    }
+
     /// The tool is used by dragging out a rectangle (else by clicking).
     pub fn drags_area(self) -> bool {
         matches!(
@@ -81,21 +109,51 @@ impl Tool {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Tool::Select => "Click to select, drag to move. Shift adds to the selection.",
-            Tool::Room | Tool::Block | Tool::Ramp | Tool::Stairs | Tool::Cut => {
-                "Drag out the footprint in the plan view."
+            Tool::Select => "Click a piece, or drag a box around several. Shift adds.",
+            Tool::Move => {
+                "Drag an arrow, or the piece itself. Shift+drag copies. Hold V for corners, X for no grid."
             }
-            Tool::Brush => "Drag out the footprint, then drag its corners for any angle.",
+            Tool::Rotate => "Drag the ring. Boxes and rooms turn by 90°, the rest by any angle.",
+            Tool::Scale => "Drag a bar for one side, or the middle for all of them.",
+            Tool::Room => "A floor and four walls. Drag out its footprint in the plan view.",
+            Tool::Block => {
+                "A box: a crate, a table, cover, a platform. Drag out its footprint in the plan view."
+            }
+            Tool::Ramp => "A slope to walk up. Drag out its footprint in the plan view.",
+            Tool::Stairs => {
+                "Steps, up to the next floor if there is one. Drag out the footprint in the plan view."
+            }
+            Tool::Cut => {
+                "Cuts through a floor or a wall, as for stairs. Drag out its footprint in the plan view."
+            }
+            Tool::Brush => "A solid of any shape. Drag out the footprint, then drag its corners.",
             Tool::Curve => "Drag out the footprint of an arch.",
-            Tool::Lift | Tool::JumpPad | Tool::Teleporter => {
-                "Drag out the footprint, then drag the round handle to where it takes the player."
+            Tool::Lift => {
+                "A platform that goes to and fro. Drag out the footprint, then drag the round handle to where it goes."
+            }
+            Tool::JumpPad => {
+                "Throws the player. Drag out the footprint, then drag the round handle to the top of the throw."
+            }
+            Tool::Teleporter => {
+                "Drag out the footprint, then drag the round handle to where the player comes out."
+            }
+            Tool::Marker(MarkerType::Start) => "Where the player starts. Click where it goes.",
+            Tool::Marker(MarkerType::Goal) => "Where the level ends. Click where it goes.",
+            Tool::Marker(MarkerType::Checkpoint) => {
+                "A place to go on from after dying. Click where it goes."
+            }
+            Tool::Marker(MarkerType::Enemy) => "Where an enemy stands. Click where it goes.",
+            Tool::Marker(MarkerType::Pickup) => "Something to pick up. Click where it goes.",
+            Tool::Marker(MarkerType::Camera) => {
+                "A spot to take pictures of the level from. Click where it goes."
             }
             Tool::Marker(MarkerType::Spawn) => {
                 "Another place a player can appear. Click where it goes."
             }
             Tool::Opening => "Click on a room's wall in the plan view to cut a door.",
             Tool::Lamp => "Click where it hangs. Play mode shows its light.",
-            Tool::Pillar | Tool::Marker(_) | Tool::Note => "Click where it goes.",
+            Tool::Pillar => "A round column. Click where it goes.",
+            Tool::Note => "A remark for whoever looks at the level next. Click where it goes.",
         }
     }
 }
@@ -159,6 +217,15 @@ pub struct PlanCam {
 pub struct Drag {
     pub before: Level,
     pub label: String,
+    /// What the drag's commands are done to: the level before, with the
+    /// copies if it drags copies.
+    base: Level,
+    /// What was selected before.
+    selection: Vec<String>,
+    /// What it has done so far, in words, for beside the mouse.
+    pub says: String,
+    /// How far it has moved copies.
+    copied: Option<[f32; 3]>,
 }
 
 /// The checks running on a level, off the window's thread.
@@ -189,6 +256,16 @@ pub struct Editor {
     /// Names of the selected pieces.
     pub selection: Vec<String>,
     pub tool: Tool,
+    /// The tool to go back to once a new piece is made.
+    pub hand: Tool,
+    /// Drags go by steps of the grid.
+    pub snap: bool,
+    /// The same, or the opposite while X is held. Set for every frame.
+    pub snapping: bool,
+    /// The corner that a drag has snapped to.
+    pub snapped_to: Option<Vec3>,
+    /// How far the last copy went, to go on in a row.
+    last_copy: Option<[f32; 3]>,
     pub layout: Layout,
     pub orbit: Orbit,
     pub plan: PlanCam,
@@ -265,7 +342,12 @@ impl Editor {
             report,
             checking: None,
             selection: Vec::new(),
-            tool: Tool::Select,
+            tool: Tool::Move,
+            hand: Tool::Move,
+            snap: true,
+            snapping: true,
+            snapped_to: None,
+            last_copy: None,
             layout: Layout::Split,
             orbit,
             plan: PlanCam {
@@ -598,13 +680,63 @@ impl Editor {
         self.drag = Some(Drag {
             before: self.level.clone(),
             label: label.into(),
+            base: self.level.clone(),
+            selection: self.selection.clone(),
+            says: String::new(),
+            copied: None,
         });
+    }
+
+    /// The drag that just began takes copies of the selection along, and
+    /// leaves the pieces where they are.
+    pub fn copy_for_drag(&mut self) {
+        let copy = Command::Duplicate {
+            names: self.selection.clone(),
+            by: [0.0; 3],
+        };
+        let Some(drag) = &mut self.drag else { return };
+        if let Ok(applied) = blockout_core::command::apply(&mut drag.base, &copy) {
+            self.level = drag.base.clone();
+            self.selection = applied.created;
+            self.changed();
+        }
+    }
+
+    /// The level that the drag's commands are done to.
+    pub fn drag_base(&self) -> &Level {
+        self.drag.as_ref().map_or(&self.level, |d| &d.base)
+    }
+
+    /// What the drag has done so far, in words, and how far it has moved.
+    pub fn drag_says(&mut self, text: String, by: Option<[f32; 3]>) {
+        if let Some(drag) = &mut self.drag {
+            drag.says = text;
+            drag.copied = by.filter(|_| drag.base != drag.before);
+        }
+    }
+
+    /// The steps that things are dragged in, in metres.
+    pub fn step(&self) -> f32 {
+        if self.snapping { self.level.grid } else { 0.01 }
+    }
+
+    /// Takes a tool in hand.
+    pub fn pick(&mut self, tool: Tool) {
+        self.tool = tool;
+        if tool.is_hand() {
+            self.hand = tool;
+        }
+    }
+
+    /// Puts away a tool that makes pieces.
+    pub fn put_down(&mut self) {
+        self.tool = self.hand;
     }
 
     /// Sets the level to the drag's start plus `commands`.
     pub fn drag_to(&mut self, commands: &[Command]) {
         let Some(drag) = &self.drag else { return };
-        let mut next = drag.before.clone();
+        let mut next = drag.base.clone();
         if blockout_core::command::apply_all(&mut next, commands).is_ok() && next != self.level {
             self.level = next;
             self.changed();
@@ -612,11 +744,30 @@ impl Editor {
     }
 
     pub fn end_drag(&mut self) {
-        if let Some(drag) = self.drag.take()
-            && drag.before != self.level
-        {
-            self.history.push(&drag.label, drag.before);
+        self.snapped_to = None;
+        let Some(drag) = self.drag.take() else { return };
+        if drag.base == self.level {
+            // Copies that went nowhere would lie unseen in the pieces.
+            if drag.base != drag.before {
+                self.level = drag.before;
+                self.selection = drag.selection;
+                self.changed();
+            }
+            return;
         }
+        self.last_copy = drag.copied.or(self.last_copy);
+        self.history.push(&drag.label, drag.before);
+    }
+
+    /// Puts everything back as it was before the drag.
+    pub fn cancel_drag(&mut self) {
+        let Some(drag) = self.drag.take() else { return };
+        self.snapped_to = None;
+        self.plan_drag = None;
+        self.drag3 = None;
+        self.level = drag.before;
+        self.selection = drag.selection;
+        self.changed();
     }
 
     pub fn select(&mut self, name: Option<&str>, add: bool) {
@@ -645,6 +796,21 @@ impl Editor {
         self.scene_version += 1;
     }
 
+    /// Selects what a box was drawn around, or adds it to the selection.
+    pub fn select_box(&mut self, names: Vec<String>, add: bool) {
+        let mut all = if add {
+            std::mem::take(&mut self.selection)
+        } else {
+            Vec::new()
+        };
+        for name in names {
+            if !all.contains(&name) {
+                all.push(name);
+            }
+        }
+        self.select_all(all);
+    }
+
     pub fn selected_indices(&self) -> Vec<usize> {
         self.selection
             .iter()
@@ -665,19 +831,40 @@ impl Editor {
     }
 
     pub fn duplicate_selection(&mut self) {
+        let step = (self.level.grid * 8.0).max(1.0);
+        self.duplicate_by([step, 0.0, step]);
+    }
+
+    /// Copies the selection as far as the last copy was dragged: for rows of
+    /// things.
+    pub fn duplicate_again(&mut self) {
+        match self.last_copy {
+            Some(by) => self.duplicate_by(by),
+            None => self.say("Shift+drag a piece first: this makes the next copy just as far on."),
+        }
+    }
+
+    fn duplicate_by(&mut self, by: [f32; 3]) {
         if self.selection.is_empty() {
             return;
         }
         let names = self.selection.clone();
         self.seal();
-        let step = (self.level.grid * 8.0).max(1.0);
-        self.run(
-            "Duplicate",
-            vec![Command::Duplicate {
-                names,
-                by: [step, 0.0, step],
-            }],
-        );
+        self.run("Duplicate", vec![Command::Duplicate { names, by }]);
+    }
+
+    /// Makes the grid finer or coarser: half or twice the step.
+    pub fn change_grid(&mut self, by: f32) {
+        let grid = (self.level.grid * by).clamp(0.0625, 8.0);
+        self.set_grid(grid);
+    }
+
+    pub fn set_grid(&mut self, grid: f32) {
+        if grid != self.level.grid {
+            let name = None;
+            let grid = Some(grid);
+            self.run("Change the grid", vec![Command::Level { name, grid }]);
+        }
     }
 
     pub fn nudge(&mut self, by: [f32; 3]) {

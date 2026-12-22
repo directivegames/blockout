@@ -6,23 +6,34 @@ use blockout_core::check::{Severity, strips};
 use blockout_core::command::Command;
 use blockout_core::geom::{Shape, piece_bounds, ride};
 use blockout_core::level::{
-    Block, Brush, Curve, Cut, Dir, JumpPad, Lamp, Lift, Marker, Note, Opening, Piece, Pillar, Ramp,
-    Role, Room, Stairs, Teleporter, snap,
+    Block, Brush, Curve, Cut, Dir, JumpPad, Lamp, Lift, Marker, MarkerType, Note, Opening, Piece,
+    Pillar, Ramp, Role, Room, Stairs, Teleporter, snap,
 };
 use blockout_core::plan::shown_parts;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use glam::{Vec2 as V2, Vec3};
 
 use crate::editor::{Editor, Tool};
+use crate::gizmo::{self, Grab, Lens};
 use crate::style::{self, Look};
 
 /// A drag in the plan view.
 #[derive(Debug, Clone)]
 pub enum PlanDrag {
     Pan,
-    Move { start: V2 },
-    Resize { name: String, grip: Grip },
-    Create { tool: Tool, start: V2 },
+    Zoom,
+    /// Moving, turning or scaling the selection.
+    Grab(Grab),
+    /// A box around pieces, from here.
+    Box(Pos2),
+    Resize {
+        name: String,
+        grip: Grip,
+    },
+    Create {
+        tool: Tool,
+        start: V2,
+    },
 }
 
 /// What a handle of the selected piece moves.
@@ -72,13 +83,15 @@ fn color(c: [f32; 3], k: f32) -> Color32 {
 }
 
 /// Fits the level in the view.
-pub fn frame(ed: &mut Editor, rect: Rect) {
+/// The left `covered` points of `rect` stay free: the tools float there.
+pub fn frame(ed: &mut Editor, rect: Rect, covered: f32) {
     if let Some(b) = ed.focus_box().or(ed.built.bounds) {
         let size = V2::new(b.size().x, b.size().z).max(V2::splat(4.0));
         ed.plan.center = V2::new(b.center().x, b.center().z);
-        ed.plan.scale = ((rect.width() - 60.0) / size.x)
+        ed.plan.scale = ((rect.width() - covered - 60.0) / size.x)
             .min((rect.height() - 60.0) / size.y)
             .clamp(2.0, 200.0);
+        ed.plan.center.x -= covered / 2.0 / ed.plan.scale;
     }
 }
 
@@ -503,7 +516,13 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
                 v.to_screen(m.x, m.z)
                     + Vec2::new(0.0, (ed.level.player.radius * v.scale).max(5.0) + 10.0)
             }
-            _ => v.to_screen(b.center().x, b.center().z),
+            _ => {
+                // Above the middle of the handles, which would hide it.
+                let handles = matches!(ed.tool, Tool::Move | Tool::Scale)
+                    && ed.selection.iter().any(|n| n == p.name());
+                let up = if handles { -22.0 } else { 0.0 };
+                v.to_screen(b.center().x, b.center().z) + Vec2::new(0.0, up)
+            }
         };
         label(at, text, look.text);
     }
@@ -545,7 +564,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
         painter.text(
             r.right_bottom() + Vec2::new(4.0, 4.0),
             egui::Align2::LEFT_TOP,
-            format!("{} × {} m", b.x - a.x, b.y - a.y),
+            {
+                let cm = |v: f32| (v * 100.0).round() / 100.0;
+                format!("{} × {} m", cm(b.x - a.x), cm(b.y - a.y))
+            },
             egui::FontId::proportional(13.0),
             look.text,
         );
@@ -582,7 +604,31 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
         look.text,
     );
 
-    interact(ui, &resp, ed, &v, &handles);
+    let lens = Lens::Top {
+        rect,
+        center: v.center,
+        scale: v.scale,
+    };
+    interact(ui, &resp, ed, &v, &lens, &handles);
+
+    let held = match &ed.plan_drag {
+        Some(PlanDrag::Grab(grab)) => Some(grab),
+        _ => None,
+    };
+    let mouse = ui.input(|i| i.pointer.latest_pos());
+    // A square handle under the mouse wins, so the arrows do not light up.
+    let on_square = |p: &Pos2| handles.iter().any(|(_, h)| h.distance(*p) < 8.0);
+    let over = resp.hover_pos().filter(|p| !on_square(p));
+    gizmo::paint(&painter, ed, &lens, held, over.or(held.and(mouse)));
+    if matches!(
+        ed.plan_drag,
+        Some(PlanDrag::Grab(_) | PlanDrag::Resize { .. })
+    ) {
+        gizmo::paint_words(&painter, ed, mouse, &look);
+    }
+    if let (Some(PlanDrag::Box(from)), Some(to)) = (&ed.plan_drag, mouse) {
+        gizmo::paint_box(&painter, *from, to, &look);
+    }
 }
 
 fn interact(
@@ -590,6 +636,7 @@ fn interact(
     resp: &egui::Response,
     ed: &mut Editor,
     v: &View,
+    lens: &Lens,
     handles: &[(Grip, Pos2)],
 ) {
     // Zoom about the pointer.
@@ -606,11 +653,15 @@ fn interact(
         }
     }
     let pointer = ui.input(|i| i.pointer.clone());
-    let shift = ui.input(|i| i.modifiers.shift);
+    let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
     let world = |p: Pos2| v.to_world(p);
 
-    // Panning with the middle or right button.
-    if resp.drag_started_by(egui::PointerButton::Middle)
+    // Panning with the middle or right button, or with Alt; zooming with
+    // Alt and the right button.
+    if alt && resp.drag_started_by(egui::PointerButton::Secondary) {
+        ed.plan_drag = Some(PlanDrag::Zoom);
+    } else if (alt && resp.drag_started_by(egui::PointerButton::Primary))
+        || resp.drag_started_by(egui::PointerButton::Middle)
         || resp.drag_started_by(egui::PointerButton::Secondary)
     {
         ed.plan_drag = Some(PlanDrag::Pan);
@@ -618,7 +669,15 @@ fn interact(
     if let Some(PlanDrag::Pan) = ed.plan_drag {
         let d = pointer.delta();
         ed.plan.center -= V2::new(d.x, d.y) / ed.plan.scale;
-        if !pointer.middle_down() && !pointer.secondary_down() {
+        if !pointer.any_down() {
+            ed.plan_drag = None;
+        }
+        return;
+    }
+    if let Some(PlanDrag::Zoom) = ed.plan_drag {
+        let d = pointer.delta();
+        ed.plan.scale = (ed.plan.scale * ((d.x - d.y) * 0.006).exp()).clamp(1.0, 400.0);
+        if !pointer.any_down() {
             ed.plan_drag = None;
         }
         return;
@@ -633,43 +692,37 @@ fn interact(
                 tool: ed.tool,
                 start: w,
             });
-        } else if ed.tool == Tool::Select {
+        } else if ed.tool.is_hand() {
             if let Some((grip, _)) = handles.iter().find(|(_, hp)| hp.distance(p) < 8.0).copied() {
                 let name = ed.selection[0].clone();
                 ed.begin_drag(&format!("Resize {name}"));
                 ed.plan_drag = Some(PlanDrag::Resize { name, grip });
             } else {
-                if let Some(hit) = ed.piece_at_plan(w.x, w.y)
-                    && !ed.selection.contains(&hit)
-                {
-                    ed.select(Some(&hit), shift);
-                }
-                if !ed.selection.is_empty()
-                    && ed
-                        .piece_at_plan(w.x, w.y)
-                        .is_some_and(|h| ed.selection.contains(&h))
-                {
-                    let label = format!("Move {}", ed.selection.join(", "));
-                    ed.begin_drag(&label);
-                    ed.plan_drag = Some(PlanDrag::Move { start: w });
-                }
+                ed.plan_drag = Some(match grab(ed, lens, p, w, shift) {
+                    Some(grab) => PlanDrag::Grab(grab),
+                    None => PlanDrag::Box(p),
+                });
             }
         }
     }
 
     let cur = pointer.latest_pos().map(world);
     match ed.plan_drag.clone() {
-        Some(PlanDrag::Move { start }) => {
-            if let Some(c) = cur {
-                let g = ed.level.grid;
-                let d = c - start;
-                let by = [snap(d.x, g), 0.0, snap(d.y, g)];
-                let names = ed.selection.clone();
-                ed.drag_to(&[Command::Move { names, by }]);
+        Some(PlanDrag::Grab(grab)) => {
+            if let Some(p) = pointer.latest_pos() {
+                let to_corner = ui.input(|i| i.key_down(egui::Key::V));
+                gizmo::drag(ed, lens, &grab, p, to_corner);
             }
             if !pointer.primary_down() {
                 ed.end_drag();
                 ed.plan_drag = None;
+            }
+        }
+        Some(PlanDrag::Box(from)) if !pointer.primary_down() => {
+            ed.plan_drag = None;
+            if let Some(to) = pointer.latest_pos() {
+                let names = gizmo::in_box(ed, lens, Rect::from_two_pos(from, to));
+                ed.select_box(names, shift);
             }
         }
         Some(PlanDrag::Resize { name, grip }) => {
@@ -677,6 +730,8 @@ fn interact(
                 && let Some(cmd) = resize_command(ed, &name, grip, c)
             {
                 ed.drag_to(&[cmd]);
+                let says = ed.level.get(&name).map(gizmo::say_size);
+                ed.drag_says(says.filter(|_| grip != Grip::To).unwrap_or_default(), None);
             }
             if !pointer.primary_down() {
                 ed.end_drag();
@@ -697,7 +752,8 @@ fn interact(
     {
         let w = world(p);
         match ed.tool {
-            Tool::Select => {
+            _ if alt || gizmo::hit(ed, lens, p).is_some() => {}
+            t if t.is_hand() => {
                 let hit = ed.piece_at_plan(w.x, w.y);
                 ed.select(hit.as_deref(), shift);
             }
@@ -707,9 +763,29 @@ fn interact(
     }
 }
 
+/// Takes hold of the handle or the piece at `p`, if a drag there moves
+/// something.
+fn grab(ed: &mut Editor, lens: &Lens, p: Pos2, w: V2, shift: bool) -> Option<Grab> {
+    if let Some(handle) = gizmo::hit(ed, lens, p) {
+        return gizmo::grab(ed, lens, handle, p, shift);
+    }
+    if ed.tool != Tool::Move {
+        return None;
+    }
+    let hit = ed.piece_at_plan(w.x, w.y)?;
+    if !ed.selection.contains(&hit) {
+        // The floor of a room is where a box around things in it begins.
+        if matches!(ed.level.get(&hit), Some(Piece::Room(_))) {
+            return None;
+        }
+        ed.select(Some(&hit), shift);
+    }
+    gizmo::grab_pieces(ed, lens, 0.0, p, shift)
+}
+
 /// The two corners of a rectangle drawn from `a` to `b`, on the grid.
 fn snapped_rect(ed: &Editor, a: V2, b: V2) -> (V2, V2) {
-    let g = ed.level.grid;
+    let g = ed.step();
     let lo = a.min(b);
     let hi = a.max(b);
     let lo = V2::new(snap(lo.x, g), snap(lo.y, g));
@@ -732,7 +808,7 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
     };
     let center = if click {
         size = default;
-        let g = ed.level.grid;
+        let g = ed.step();
         V2::new(snap(a.x, g), snap(a.y, g))
     } else {
         (lo + hi) / 2.0
@@ -874,12 +950,12 @@ fn create_area(ed: &mut Editor, tool: Tool, a: V2, b: V2) {
             inside: None,
         }],
     ) {
-        ed.tool = Tool::Select;
+        ed.put_down();
     }
 }
 
 fn create_point(ed: &mut Editor, tool: Tool, w: V2) {
-    let g = ed.level.grid;
+    let g = ed.step();
     let (x, z) = (snap(w.x, g), snap(w.y, g));
     let floor = ed.ground_at(x, z);
     let piece = match tool {
@@ -894,7 +970,11 @@ fn create_point(ed: &mut Editor, tool: Tool, w: V2) {
             marker: t,
             x,
             z,
-            y: floor,
+            // A camera marker is where the lens is.
+            y: match t {
+                MarkerType::Camera => floor + ed.level.player.eye,
+                _ => floor,
+            },
             ..Marker::default()
         }),
         Tool::Lamp => Piece::Lamp(Lamp {
@@ -933,7 +1013,7 @@ fn create_point(ed: &mut Editor, tool: Tool, w: V2) {
             inside: None,
         }],
     ) {
-        ed.tool = Tool::Select;
+        ed.put_down();
     }
 }
 
@@ -963,6 +1043,9 @@ fn nearest_wall(ed: &Editor, w: V2) -> Option<(String, Dir, f32)> {
 /// Handles on the edges and corners of the one selected piece, and at the
 /// other end of one that carries the player.
 fn resize_handles(ed: &Editor, v: &View) -> Vec<(Grip, Pos2)> {
+    if !matches!(ed.tool, Tool::Move | Tool::Scale) {
+        return Vec::new();
+    }
     let [name] = ed.selection.as_slice() else {
         return Vec::new();
     };
@@ -1032,7 +1115,7 @@ fn resize_command(ed: &Editor, name: &str, grip: Grip, cur: V2) -> Option<Comman
             fields: fields.as_object()?.clone(),
         })
     };
-    let step = ed.level.grid;
+    let step = ed.step();
     let (ex, ez) = match (grip, p) {
         (Grip::Side(ex, ez), _) => (ex, ez),
         (Grip::To, _) => {
@@ -1054,7 +1137,7 @@ fn resize_command(ed: &Editor, name: &str, grip: Grip, cur: V2) -> Option<Comman
         _ => return None,
     };
     let (mut x0, mut z0, mut x1, mut z1) = footprint(p)?;
-    let g = ed.level.grid;
+    let g = step;
     let min = g.max(0.25);
     match ex {
         -1 => x0 = snap(cur.x, g).min(x1 - min),

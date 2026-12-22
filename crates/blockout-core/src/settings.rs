@@ -24,6 +24,8 @@ pub struct Settings {
     pub materials: bool,
     /// Show where the player went in the last few plays, after playing.
     pub show_trails: bool,
+    /// Show the names of the tools under their pictures.
+    pub tool_names: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             realistic: true,
             materials: true,
             show_trails: false,
+            tool_names: true,
         }
     }
 }
@@ -82,6 +85,7 @@ mod tests {
             realistic: false,
             materials: false,
             show_trails: true,
+            tool_names: false,
         };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file), settings);

@@ -8,6 +8,7 @@
 mod app;
 mod editor;
 mod frame;
+mod gizmo;
 mod icons;
 mod lamps;
 mod menu_keys;
@@ -15,10 +16,12 @@ mod minimap;
 mod perf;
 mod plan_view;
 mod play;
+mod shelf;
 mod side_view;
 mod style;
 #[cfg(test)]
 mod tests;
+mod tool_icons;
 mod tree;
 mod ui;
 mod view3d;
@@ -42,6 +45,7 @@ program, such as blockout-cli or an AI agent, changes it.
       --size WxH             its size (default 1600x1000)
       --layout split|3d|plan which views to show
       --select <name>        select a piece first
+      --tool <name>          take a tool in hand first, such as move or rotate
       --floor <name>|all     the floor to show (default: the start marker's)
       --play                 show play mode, from the start marker
       --third-person         show play mode from behind the player
@@ -100,6 +104,18 @@ fn run(args: Vec<String>) -> Result<()> {
                 })
             }
             "--select" => shot.select.push(value()?),
+            "--tool" => {
+                let name = value()?;
+                let named = |t: &editor::Tool| t.label().eq_ignore_ascii_case(&name);
+                let tool = shelf::tools().find(named);
+                shot.tool = Some(tool.with_context(|| {
+                    let names: Vec<&str> = shelf::tools().map(|t| t.label()).collect();
+                    format!(
+                        "no tool is called {name:?}: use one of {}",
+                        names.join(", ")
+                    )
+                })?);
+            }
             "--floor" => shot.floor = Some(value()?),
             "--play" => shot.play = true,
             "--flat" => (shot.play, shot.flat) = (true, true),
@@ -131,6 +147,7 @@ struct Shot {
     size: (u32, u32),
     layout: Option<editor::Layout>,
     select: Vec<String>,
+    tool: Option<editor::Tool>,
     floor: Option<String>,
     play: bool,
     third_person: bool,
@@ -154,6 +171,9 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
             bail!("no piece is named {name:?}");
         }
         ed.select(Some(name), true);
+    }
+    if let Some(tool) = shot.tool {
+        ed.pick(tool);
     }
     match shot.floor.as_deref() {
         Some("all") => ed.show_floor(None),
