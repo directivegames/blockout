@@ -13,7 +13,7 @@ Blockout is a level blockout and playtest tool in Rust: an editor window (egui, 
   - `geom.rs`: pieces to solid shapes; shared walls; openings and holes cut out.
   - `check.rs`: the checks and the reach map (where the player can stand, walk and jump, and the route to the goal).
   - `describe.rs`: the level in words. `plan.rs`: the top view as a PNG, drawn on the CPU. `gltf.rs`: the `.glb` export.
-- `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one.
+- `crates/blockout-render`: draws a level with wgpu, into the window or into an image (`render_image`). `gpu.rs` opens a GPU, falling back to a software one. `shader.wgsl` is the plain look, `pbr.wgsl` the realistic light of play mode. `mannequin.rs`: the player's body and its movement, made in code.
 - `crates/blockout-sim`: player movement with Rapier (`Sim`), and the headless player that runs a route (`play_route`).
 - `crates/blockout-cli`: `blockout-cli`, the command line (`main.rs`, `ops.rs`) and the MCP server (`mcp.rs`, JSON-RPC over stdin and stdout).
 - `crates/blockout`: the app.
@@ -47,7 +47,7 @@ To see the app without a person at the screen, draw it into an image:
 cargo run -p blockout -- examples/demo.blockout.json --screenshot target/shot.png
 ```
 
-`--layout split|3d|plan`, `--select <piece>`, `--floor <name>`, `--play` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
+`--layout split|3d|plan`, `--select <piece>`, `--floor <name>`, `--play`, `--third-person`, `--flat` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
 
 ## Rules
 

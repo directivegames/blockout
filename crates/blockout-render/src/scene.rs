@@ -17,14 +17,33 @@ pub struct Vertex {
     pub color: [f32; 4],
     /// 1: draw the grid on it.
     pub grid: f32,
+    /// Roughness, metalness and glow, for the realistic light.
+    pub material: [f32; 3],
 }
 
-pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
+pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Float32x3,
     2 => Float32x4,
     3 => Float32,
+    4 => Float32x3,
 ];
+
+/// A plain, dull surface.
+pub const MATTE: [f32; 3] = [0.8, 0.0, 0.0];
+
+/// How a role's surface takes the light: roughness, metalness and glow.
+fn material(role: Role, part: Part) -> [f32; 3] {
+    match (role, part) {
+        (_, Part::Wall(_) | Part::Ceiling) => [0.88, 0.0, 0.0],
+        (Role::Floor, _) => [0.55, 0.0, 0.0],
+        (Role::Cover, _) => [0.5, 0.0, 0.0],
+        (Role::Climb, _) => [0.42, 0.35, 0.0],
+        (Role::Danger, _) => [0.6, 0.0, 0.9],
+        (Role::Deco, _) => [0.35, 0.0, 0.0],
+        _ => [0.7, 0.0, 0.0],
+    }
+}
 
 /// Triangles: vertices and indices.
 #[derive(Debug, Default, Clone)]
@@ -34,7 +53,7 @@ pub struct Tris {
 }
 
 impl Tris {
-    fn add_mesh(&mut self, mesh: &Mesh, color: [f32; 4], grid: f32) {
+    fn add_mesh(&mut self, mesh: &Mesh, color: [f32; 4], grid: f32, material: [f32; 3]) {
         let base = self.vertices.len() as u32;
         for (p, n) in mesh.positions.iter().zip(&mesh.normals) {
             self.vertices.push(Vertex {
@@ -42,15 +61,20 @@ impl Tris {
                 normal: *n,
                 color,
                 grid,
+                material,
             });
         }
         self.indices.extend(mesh.indices.iter().map(|i| base + i));
     }
 
     fn add_shape(&mut self, shape: &Shape, color: [f32; 4], grid: f32) {
+        self.add_surface(shape, color, grid, MATTE);
+    }
+
+    fn add_surface(&mut self, shape: &Shape, color: [f32; 4], grid: f32, material: [f32; 3]) {
         let mut mesh = Mesh::default();
         shape.mesh(&mut mesh);
-        self.add_mesh(&mesh, color, grid);
+        self.add_mesh(&mesh, color, grid, material);
     }
 
     /// A flat quad, corners in order.
@@ -63,6 +87,7 @@ impl Tris {
                 normal: n.to_array(),
                 color,
                 grid: 0.0,
+                material: MATTE,
             });
         }
         self.indices
@@ -91,6 +116,7 @@ impl Geometry {
                 normal: [0.0; 3],
                 color,
                 grid: 0.0,
+                material: MATTE,
             });
         }
     }
@@ -158,10 +184,14 @@ pub fn build(input: &SceneInput) -> Geometry {
         if s.role == Role::Blocker {
             g.glass.add_shape(&s.shape, rgba(c, 0.35), 1.0);
         } else {
-            g.solid.add_shape(&s.shape, rgba(c, 1.0), 1.0);
+            let m = material(s.role, s.part);
+            g.solid.add_surface(&s.shape, rgba(c, 1.0), 1.0, m);
         }
-        for [a, b] in s.shape.edges() {
-            g.line(a, b, edge);
+        // In the realistic light, shading shows the edges.
+        if !input.realistic {
+            for [a, b] in s.shape.edges() {
+                g.line(a, b, edge);
+            }
         }
     }
 
@@ -276,6 +306,7 @@ pub fn build(input: &SceneInput) -> Geometry {
             normal: [0.0, 1.0, 0.0],
             color: rgba(input.backdrop.ground, 0.55),
             grid: 1.0,
+            material: MATTE,
         });
     }
     g.glass

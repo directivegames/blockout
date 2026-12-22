@@ -18,6 +18,8 @@ pub struct Settings {
     pub show_fps: bool,
     /// Show the map while playing.
     pub show_map: bool,
+    /// Play with realistic light instead of the flat drawing look.
+    pub realistic: bool,
 }
 
 impl Default for Settings {
@@ -26,6 +28,7 @@ impl Default for Settings {
             split: 0.5,
             show_fps: true,
             show_map: true,
+            realistic: true,
         }
     }
 }
@@ -70,6 +73,7 @@ mod tests {
             split: 0.3,
             show_fps: false,
             show_map: false,
+            realistic: false,
         };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file), settings);

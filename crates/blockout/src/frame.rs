@@ -183,15 +183,15 @@ impl Frame {
 
         // The 3D scene, rebuilt when what it shows has changed.
         let playing = self.s.play.is_some();
-        let third = self.s.play.as_ref().is_some_and(|p| p.third_person);
+        let realistic = playing && self.s.settings.realistic;
         let look = crate::style::look(&ctx);
         let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
         let backdrop = Backdrop {
             sky: rgb(look.sky),
             ground: rgb(look.ground),
         };
-        let key = (self.s.ed.scene_version, playing, third, backdrop);
-        if self.built_for != Some(key) || third {
+        let key = (self.s.ed.scene_version, playing, realistic, backdrop);
+        if self.built_for != Some(key) {
             self.built_for = Some(key);
             let ed = &self.s.ed;
             let mut lines: Vec<Line> = Vec::new();
@@ -214,9 +214,6 @@ impl Frame {
                     });
                 }
             }
-            if let Some(p) = &self.s.play {
-                lines.extend(p.body_lines(&ed.level));
-            }
             let selected = if playing {
                 Vec::new()
             } else {
@@ -237,6 +234,7 @@ impl Frame {
                     cells,
                     show_markers: !playing,
                     backdrop,
+                    realistic,
                 },
             );
         }
@@ -246,6 +244,14 @@ impl Frame {
             Some(p) => p.camera(&self.s.ed.level),
             None => crate::view3d::camera(&self.s.ed.orbit),
         };
+        let figure = self.s.play.as_ref().map(|p| p.figure(&camera));
+        // Without shadows there is nothing to show of a hidden body.
+        let figure = figure.filter(|(_, hidden)| realistic || !hidden);
+        self.renderer.set_figure(
+            device,
+            queue,
+            figure.as_ref().map(|(tris, hidden)| (tris, *hidden)),
+        );
         let viewport = match out.view3d {
             Some(r) => [
                 r.min.x * ppp,

@@ -10,6 +10,7 @@
 
 mod camera;
 pub mod gpu;
+pub mod mannequin;
 pub mod readback;
 mod renderer;
 pub mod scene;
@@ -55,6 +56,8 @@ pub struct SceneInput<'a> {
     pub show_markers: bool,
     /// What is around the level.
     pub backdrop: Backdrop,
+    /// Sun, shadows, sky and surfaces instead of the flat drawing look.
+    pub realistic: bool,
 }
 
 /// Which way an image looks at the level.
@@ -184,6 +187,7 @@ pub fn render_image(
             cells: report.map(|r| (r.cells.as_slice(), r.cell)),
             show_markers: true,
             backdrop: Backdrop::default(),
+            realistic: false,
         },
     );
     let aspect = size.0 as f32 / size.1 as f32;

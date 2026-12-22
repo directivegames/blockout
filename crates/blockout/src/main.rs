@@ -43,6 +43,8 @@ program, such as blockout-cli or an AI agent, changes it.
       --select <name>        select a piece first
       --floor <name>|all     the floor to show (default: the start marker's)
       --play                 show play mode, from the start marker
+      --third-person         show play mode from behind the player
+      --flat                 show play mode without the realistic light
       --theme <name>         its theme, such as \"GitHub Dark\" (default GitHub Light)
   -V, --version            print the version
   --update                 install the latest release, if newer, and exit
@@ -98,6 +100,8 @@ fn run(args: Vec<String>) -> Result<()> {
             "--select" => shot.select.push(value()?),
             "--floor" => shot.floor = Some(value()?),
             "--play" => shot.play = true,
+            "--flat" => (shot.play, shot.flat) = (true, true),
+            "--third-person" => (shot.play, shot.third_person) = (true, true),
             "--theme" => {
                 let name = value()?;
                 shot.theme = Some(egui_theme::find(&name).with_context(|| {
@@ -126,6 +130,8 @@ struct Shot {
     select: Vec<String>,
     floor: Option<String>,
     play: bool,
+    third_person: bool,
+    flat: bool,
     theme: Option<&'static egui_theme::Theme>,
 }
 
@@ -181,12 +187,16 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
     let mut frame = frame::Frame::new(&gpu.device, &gpu.queue, format, ed, None);
     // Its numbers would make every image different.
     frame.s.settings.show_fps = false;
+    frame.s.settings.realistic = !shot.flat;
     if let Some(theme) = shot.theme {
         let themes = egui_theme::Themes::default().picking(&theme.name, theme.dark);
         egui_theme::apply(&themes, &frame.ctx);
     }
     if shot.play {
         frame.start_play(false);
+        if let Some(play) = &mut frame.s.play {
+            play.third_person = shot.third_person;
+        }
     }
     // A few frames, so the layout settles and play mode lands on the floor.
     let frames = if shot.play { 40 } else { 4 };

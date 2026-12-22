@@ -2,7 +2,9 @@
 //! headless player. The mouse looks around; the keys move.
 
 use blockout_core::level::{Level, MarkerType, Piece};
-use blockout_render::{Camera, Line};
+use blockout_render::Camera;
+use blockout_render::mannequin::{Mannequin, Motion};
+use blockout_render::scene::Tris;
 use blockout_sim::{MoveInput, PlayerState, Sim};
 use glam::Vec3;
 
@@ -21,6 +23,7 @@ pub struct Keys {
 
 pub struct Play {
     pub sim: Sim,
+    body: Mannequin,
     pub yaw: f32,
     pub pitch: f32,
     pub fly: bool,
@@ -57,6 +60,7 @@ impl Play {
         };
         Self {
             sim,
+            body: Mannequin::new(level.player.height),
             yaw,
             pitch: 0.0,
             fly: false,
@@ -108,6 +112,12 @@ impl Play {
             pitch: self.pitch,
         };
         let state = *self.sim.step(dt, &input);
+        let up = self.sim.level_player().height * 0.4;
+        let motion = self.motion();
+        self.body.update(dt, &motion, |at| {
+            let hit = self.sim.raycast(at + Vec3::Y * up, Vec3::NEG_Y, up * 2.0);
+            hit.map(|(_, p)| p.y)
+        });
         if self.finished.is_none() {
             self.time += dt;
         }
@@ -179,50 +189,27 @@ impl Play {
         cam
     }
 
-    /// Lines that draw the player's body, for the third-person view.
-    pub fn body_lines(&self, level: &Level) -> Vec<Line> {
-        if !self.third_person {
-            return Vec::new();
-        }
+    /// How the player moves, for its body.
+    fn motion(&self) -> Motion {
         let s = self.sim.drawn();
-        let p = &level.player;
-        let h = if s.crouched { p.height * 0.6 } else { p.height };
-        let r = p.radius;
-        let color = [1.0, 0.35, 0.1, 1.0];
-        let mut out = Vec::new();
-        let n = 10;
-        for ring in [0.0, h * 0.5, h] {
-            for i in 0..n {
-                let a0 = i as f32 / n as f32 * std::f32::consts::TAU;
-                let a1 = (i + 1) as f32 / n as f32 * std::f32::consts::TAU;
-                let q = |a: f32| s.feet + Vec3::new(a.cos() * r, ring, a.sin() * r);
-                out.push(Line {
-                    a: q(a0),
-                    b: q(a1),
-                    color,
-                    width: 0.0,
-                });
-            }
+        Motion {
+            feet: s.feet,
+            velocity: s.velocity,
+            grounded: s.grounded,
+            crouched: s.crouched,
+            flying: self.fly,
+            yaw: self.yaw,
+            pitch: self.pitch,
         }
-        for i in 0..4 {
-            let a = i as f32 / 4.0 * std::f32::consts::TAU;
-            let o = Vec3::new(a.cos() * r, 0.0, a.sin() * r);
-            out.push(Line {
-                a: s.feet + o,
-                b: s.feet + o + Vec3::Y * h,
-                color,
-                width: 0.0,
-            });
-        }
-        let f = blockout_sim::forward_dir(self.yaw);
-        let head = s.feet + Vec3::Y * (h * 0.9);
-        out.push(Line {
-            a: head,
-            b: head + f * 0.6,
-            color,
-            width: 0.0,
-        });
-        out
+    }
+
+    /// The player's body, and whether only its shadow shows: from its own
+    /// eyes, or with a wall pushing the camera into it.
+    pub fn figure(&self, camera: &Camera) -> (Tris, bool) {
+        let s = self.sim.drawn();
+        let chest = s.feet + Vec3::Y * self.sim.level_player().height * 0.7;
+        let hidden = !self.third_person || camera.eye.distance(chest) < 0.9;
+        (self.body.tris(&self.motion()), hidden)
     }
 
     /// The name of the room the player is in, if any.

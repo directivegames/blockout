@@ -285,6 +285,43 @@ fn m_hides_and_shows_the_map_while_playing_and_is_remembered() {
 }
 
 #[test]
+fn l_turns_the_realistic_light_off_and_on_and_is_remembered() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    rig.frame.s.keep_settings(file.clone());
+    rig.tap(Key::P);
+    rig.tap(Key::V);
+    assert!(rig.frame.s.settings.realistic, "on until it is turned off");
+    rig.step(3);
+    rig.tap(Key::L);
+    rig.step(3);
+    assert!(!Settings::load(&file).realistic);
+    rig.tap(Key::L);
+    assert!(Settings::load(&file).realistic);
+}
+
+#[test]
+fn the_body_shows_from_behind_and_only_its_shadow_from_its_eyes() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    rig.tap(Key::P);
+    rig.step(30);
+    let hidden = |rig: &Rig| {
+        let play = rig.frame.s.play.as_ref().unwrap();
+        let (tris, hidden) = play.figure(&play.camera(&rig.frame.s.ed.level));
+        assert!(tris.vertices.iter().flat_map(|v| v.pos).all(f32::is_finite));
+        hidden
+    };
+    assert!(hidden(&rig));
+    rig.tap(Key::V);
+    assert!(!hidden(&rig));
+}
+
+#[test]
 fn a_change_on_disk_is_reloaded_as_an_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("demo.blockout.json");

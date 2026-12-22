@@ -21,7 +21,13 @@ cargo run -p blockout -- examples/demo.blockout.json
 cargo run -p blockout-cli -- check examples/demo.blockout.json
 ```
 
-`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play] [--theme <name>]` draws the window into an image without opening it, for scripts and agents. The theme is GitHub Light unless `--theme` names another. The 3D views fall back to a software GPU when there is no graphics card.
+`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play] [--third-person] [--flat] [--theme <name>]` draws the window into an image without opening it, for scripts and agents. The theme is GitHub Light unless `--theme` names another. The 3D views fall back to a software GPU when there is no graphics card. `--third-person` and `--flat` start play mode: from behind the player, and without the realistic light.
+
+To see the mannequin's movement, draw it into one picture, a row for each way to move (add `front` to see it from ahead):
+
+```powershell
+cargo run -p blockout-render --example mannequin -- target/mannequin.png
+```
 
 Needs a stable Rust toolchain (edition 2024). On Windows, the MSVC build tools; on macOS, the Xcode command line tools.
 

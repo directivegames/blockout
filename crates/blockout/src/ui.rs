@@ -1372,7 +1372,10 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                         ("P, Shift+P", "play from the start, from the 3D camera"),
                         ("Playing: WASD, mouse", "move, look"),
                         ("Playing: Space, Shift, Ctrl", "jump, run, crouch"),
-                        ("Playing: F, V, M, N", "fly, third person, map, drop a note"),
+                        (
+                            "Playing: F, V, M, L, N",
+                            "fly, third person, map, light, drop a note",
+                        ),
                         ("Playing: Esc", "back to editing"),
                     ];
                     for (k, v) in rows {
@@ -1389,6 +1392,10 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     out.view3d = Some(rect);
     if ui.input(|i| i.key_pressed(egui::Key::M)) {
         s.settings.show_map = !s.settings.show_map;
+        s.save_settings();
+    }
+    if ui.input(|i| i.key_pressed(egui::Key::L)) {
+        s.settings.realistic = !s.settings.realistic;
         s.save_settings();
     }
     let (dt, keys, esc, toggle_fly, toggle_view, note) = ui.input(|i| {
@@ -1494,7 +1501,7 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         );
         painter.galley(at, g, Color32::WHITE);
     }
-    let hint = "WASD move · mouse look · Space jump · Shift run · Ctrl crouch · F fly · V view · M map · N note · Esc edit";
+    let hint = "WASD move · mouse look · Space jump · Shift run · Ctrl crouch · F fly · V view · M map · L light · N note · Esc edit";
     let g = painter.layout_no_wrap(
         hint.into(),
         egui::FontId::proportional(13.0),
