@@ -527,7 +527,9 @@ dependencies = [
 
 [[package]]
 name = "dg-ui"
-version = "0.6.0"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b303002f80ef0673de98d3e46acfe0f1ad4273cc585c9df394a2bb57e09b5c41"
 dependencies = [
  "egui",
  "serde",

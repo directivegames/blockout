@@ -25,7 +25,7 @@ cargo run -p blockout-cli -- check examples/demo.blockout.json
 
 Needs a stable Rust toolchain (edition 2024). On Windows, the MSVC build tools; on macOS, the Xcode command line tools.
 
-The colour themes and the button that picks one come from `dg-ui` in [dg-app-kit](https://github.com/directivegames/dg-app-kit), with its `egui` feature. Until a version with that feature is on crates.io, the `[patch.crates-io]` lines in `Cargo.toml` take it from `../dg-app-kit`, so dg-app-kit must be checked out beside this repository. CI cannot build this: publish dg-ui first, then remove those lines and raise the version.
+The colour themes and the button that picks one come from `dg-ui` in [dg-app-kit](https://github.com/directivegames/dg-app-kit), with its `egui` feature. Its README says how to try a change to the kit here before it is published.
 
 ## Test
 
