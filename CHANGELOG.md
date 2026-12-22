@@ -3,7 +3,7 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
-## Unreleased
+## 0.5.0 (2026-12-22)
 
 Better checks that say why and what to do, soft lamp shadows, and a much easier tool for AI agents.
 
