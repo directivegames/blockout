@@ -1,15 +1,32 @@
 # Blockout
 
-Build game levels from simple shapes and test them by playing them, by hand or through AI agents.
+[![CI](https://github.com/directivegames/blockout/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/directivegames/blockout/actions/workflows/ci.yml?query=branch%3Amain)
+
+Build game levels from simple shapes and test them by playing them, by hand or through AI agents. For Windows and macOS.
 
 A blockout (or greybox) is the first, rough version of a level: plain boxes for rooms, ramps, stairs and cover, so you can find out whether the layout plays well before anyone makes art for it. Blockout is a tool for just that step.
+
+![The editor: the tree of floors and pieces, the level in 3D and from above, and the settings](docs/images/editor.png)
+
+## Download
+
+Get the latest version from the [releases page](https://github.com/directivegames/blockout/releases/latest).
+
+| | |
+| --- | --- |
+| **Windows** 10 or 11 (64-bit) | Run `blockout-<version>-windows-x64-setup.exe`. Install just for you, or for all users. |
+| **macOS** 11 or later (Apple silicon only) | Open `blockout-<version>-macos-arm64.dmg` and drag Blockout to Applications. |
+
+The Mac app is signed by Directive Games and checked by Apple. The Windows setup is not signed yet, so SmartScreen may warn you the first time: choose **More info**, then **Run anyway**.
+
+To build it yourself, see [docs/development.md](docs/development.md).
 
 ## How it works
 
 1. **Rooms first.** Draw rooms from above. A room comes with its floor and walls; rooms that touch share one wall. Cut doors and windows into walls.
 2. **Then the pieces inside.** Blocks, ramps, stairs, pillars, holes in floors, each with a role: floor, wall, cover, climbable, danger, blocker or decoration.
 3. **Mark the points that matter.** Where the player starts, the goal, checkpoints, enemy and pickup spots, camera spots.
-4. **Check.** After every change Blockout works out where the player can stand, walk, step up, drop and jump to, using the player's real size, speed and jump. It flags places the player cannot reach, doors too narrow or too low, ceilings too low, slopes too steep, gaps too wide to jump, and pieces floating in the air. It draws the route from the start to the goal.
+4. **Check.** Press Build (Ctrl+B) and Blockout works out where the player can stand, walk, step up, drop and jump to, using the player's real size, speed and jump. It flags places the player cannot reach, doors too narrow or too low, ceilings too low, slopes too steep, gaps too wide to jump, and pieces floating in the air. It draws the route from the start to the goal.
 5. **Play.** Press P and walk the level as the player, with real movement physics. Your path is drawn on the map afterwards. Press N while playing to leave a note where you stand.
 6. **Hand it on.** Export the level to glTF (`.glb`), which Unreal, Unity, Godot and Blender all open.
 
@@ -17,11 +34,9 @@ Everything is kept in one text file, `name.blockout.json`, one piece per line, s
 
 ## The app
 
-```powershell
-cargo run --release -p blockout -- examples/demo.blockout.json
-```
+To start with a finished level, download [demo.blockout.json](examples/demo.blockout.json) and open it with File > Open.
 
-The window shows the level in 3D and from above, side by side. Pieces are listed on the left; the selected piece's settings are on the right; problems and notes are at the bottom, numbered as on the map.
+The window shows the level in 3D and from above, side by side. The tree on the left lists the floors, the pieces on each, and the doors and windows of each room; the selected piece's settings are on the right; problems and notes are at the bottom, numbered as on the map.
 
 | Do this | To |
 | --- | --- |
@@ -32,32 +47,58 @@ The window shows the level in 3D and from above, side by side. Pieces are listed
 | In 3D: drag empty space | turn the view around the level |
 | In 3D: hold the right button and use WASD, Q, E | fly (Shift: faster) |
 | Arrow keys, Page Up, Page Down | nudge by one grid step (Shift: 1 m) |
+| Page Up, Page Down with nothing selected | go one floor up or down |
+| In the tree: click, double-click | go to a piece or a floor; also frame it |
+| In the tree: arrow keys, Enter | walk it, open and close lines; frame what you are at |
+| In the tree: right-click, Delete | the menu; delete a piece or a floor |
 | Pick a tool on the toolbar, then drag from above | draw a room, block, ramp, stairs or hole |
 | Door tool, then click a wall from above | cut a door |
 | Ctrl+Z, Ctrl+Y | undo, redo |
 | Ctrl+D, Delete | duplicate, delete |
 | 1, 2, 3 | both views, 3D only, top only |
+| Drag the bar between the views | give one more room (double-click: even) |
 | F | frame the selection |
+| Ctrl+B | build: check the level as it is now |
 | P, Shift+P | play from the start marker, or from where the 3D view looks |
+| F3 | show or hide the FPS counter |
+| Alt or F10; Alt and a first letter | open the menus, or one of them (then arrow keys, Enter, Esc) |
 | F1 | all keys |
 
-While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, N to drop a note, Esc to go back to editing.
+While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, M to hide or show the map, N to drop a note, Esc to go back to editing.
+
+![Playing a level, with the map in the corner](docs/images/play.png)
+
+The map in the corner shows the floor you are on, north up, with you in the middle and an arrow for where you look. The star is the goal: it stays at the edge while the goal is off the map, and an arrow beside it means the goal is on a floor above or below.
 
 The palette button at the right of the status bar, or View > Theme…, picks the colours: light or dark as your system is, or one of 20 themes, the same as in the other Directive Games apps. The arrow keys show each theme as you reach it, Enter keeps it, and Esc goes back.
 
 Blockout looks for a new version when it starts and every few hours. The left of the status bar offers it: Update downloads it, and Restart to update installs it and opens your level again. It asks first if you have unsaved changes. Help > Check for Updates… looks right away.
 
-"Cut plan at" on the toolbar shows only what is below a height in the top view, for levels with more than one floor.
+The FPS counter (F3, or View > Show FPS, turns it off and on) shows how many frames a second the window draws, the longest time between two frames in the last few seconds, and how long the app works on each frame. Each bar in its graph is one frame: green keeps up with a 60 Hz screen, amber and red are stutters.
+
+### Building
+
+Both views follow every edit at once. The checks (where the player can go, the route and the problems) run only when you ask: press Build at the top right, or Ctrl+B. After a change a yellow NOT BUILT banner lies across the top of the views (a click on it builds too), and the old results fade until you build again. Opening a level checks it once.
+
+### Levels with more than one floor
+
+![A level with three floors: the tree lists them, the view from above shows the ground floor, and the strip under it shows all three from the side](docs/images/floors.png)
+
+The tree holds the level's floors, the highest first, with their pieces under them. Click a floor to work on it: the view from above shows only that floor, and new pieces go there. The floor below shows as dashed outlines. Click "Floors", the top line, to see everything at once. The floor you are on is underlined.
+
+- **+ Floor** adds a floor on top or underneath. With nothing selected, the panel on the right renames the floor or changes its height; its pieces move with it.
+- To delete a floor, right-click it: alone (its pieces stay, and count as on the floor below) or with everything on it. The Delete key deletes it alone.
+- A piece belongs to the highest floor that is not above it, so moving a piece up can put it on the next floor. A level without a floor list gets one from the heights of its rooms.
+- Stairs drawn where there is a floor above reach up to it. Cut a hole in the upper floor over them with the Hole tool, so the player can get through.
+- The strip under the view from above shows all floors from the side. Click one to go to it.
+
+"Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
 
 When another program changes the open file (the command line, an AI agent, a text editor), the window reloads it. Ctrl+Z takes the reload back.
 
 ## The command line
 
-`blockout-cli` does everything without a window. It is what scripts and AI agents use.
-
-```powershell
-cargo run --release -p blockout-cli -- --help
-```
+`blockout-cli` does everything without a window. It is what scripts and AI agents use. The Windows setup puts `blockout-cli.exe` next to the app: `%LOCALAPPDATA%\Programs\blockout`, or `C:\Program Files\blockout` when installed for all users. The Mac app does not include it yet; build it with `cargo build --release -p blockout-cli`.
 
 | Command | What it does |
 | --- | --- |
@@ -65,7 +106,7 @@ cargo run --release -p blockout-cli -- --help
 | `edit <file> [commands.json \| --cmd '<json>'] [--dry-run]` | change it (see `schema` for the commands) and say what the checks think of the change |
 | `describe <file>` | the level in words: rooms, doors, what is where |
 | `check <file> [--json]` | the problems, numbered, and the route; fails (exit code 1) on errors |
-| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>]` | a picture; `plan` needs no graphics card |
+| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>] [--floor <name>]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it |
 | `diff <old> <new> --out d.png` | what changed, drawn on the map |
 | `play <file> [--route r.json] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish |
 | `export <file> --out level.glb` | glTF for game engines |
@@ -74,14 +115,14 @@ cargo run --release -p blockout-cli -- --help
 
 ## Using it with AI agents
 
-`blockout-cli mcp` is an MCP server: AI coding agents (Claude Code, Codex, Cursor and others) can use it as a set of tools. Point the agent at the built program, for example in Claude Code:
+`blockout-cli mcp` is an MCP server: AI coding agents (Claude Code, Codex, Cursor and others) can use it as a set of tools. Point the agent at the program, for example in Claude Code on Windows:
 
 ```powershell
-claude mcp add blockout -- D:\work\blockout\target\release\blockout-cli.exe mcp
+claude mcp add blockout -- "$env:LOCALAPPDATA\Programs\blockout\blockout-cli.exe" mcp
 ```
 
 The agent can then create a level, edit it, check it, look at it from any angle (it gets the pictures), play it, and see what changed since it started. With the app open on the same file, you watch the agent work and can step in, or undo what it did.
 
-## Download
+## Licence
 
-Builds are not published yet. See [docs/development.md](docs/development.md) to build from source.
+Blockout is free to use under the [MIT](LICENSE-MIT) or the [Apache 2.0](LICENSE-APACHE) licence, whichever you prefer.
