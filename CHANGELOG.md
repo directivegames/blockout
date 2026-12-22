@@ -3,7 +3,9 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
-## Unreleased
+## 0.2.0 (2026-12-22)
+
+The first version you can download. Blockout builds game levels from simple shapes, checks them, and lets you play them right away. New since the 0.1.0 prototype:
 
 - Themes: the palette button at the right of the status bar, or View > Theme…, picks one of 20 light and dark themes, or matches the system. They are the same themes as in the other Directive Games apps. The title bar and the views follow.
 - Updates: Blockout looks for a new version at start and every 6 hours, and offers it at the left of the status bar, the same way as the other Directive Games apps. Restart to update installs it and opens your level again. Help > Check for Updates… looks right away.
