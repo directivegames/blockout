@@ -274,7 +274,7 @@ pub fn build(input: &SceneInput) -> Geometry {
         g.glass.vertices.push(Vertex {
             pos: [x, y, z],
             normal: [0.0, 1.0, 0.0],
-            color: rgba([0.78, 0.8, 0.83], 0.55),
+            color: rgba(input.backdrop.ground, 0.55),
             grid: 1.0,
         });
     }

@@ -2,17 +2,19 @@
 //! lock while playing.
 
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use blockout_render::gpu::{self, Gpu};
 use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Theme, Window, WindowId};
 
 use crate::editor::Editor;
 use crate::frame::Frame;
-use crate::ui::Action;
+use crate::ui::{Action, Answer, Ask, Then};
 
 struct State {
     window: Arc<Window>,
@@ -23,6 +25,24 @@ struct State {
     frame: Frame,
     locked: bool,
     title: String,
+    dialog: Option<Dialog>,
+    /// The title bar's theme when the user picked one; `None` is the
+    /// system's.
+    title_bar: Option<Theme>,
+}
+
+/// An open file dialog. It runs beside the window, which keeps drawing.
+struct Dialog {
+    picked: Pin<Box<dyn Future<Output = Option<rfd::FileHandle>>>>,
+    goal: Goal,
+}
+
+/// What the picked file is for.
+enum Goal {
+    Open,
+    /// Save the level there, then go on with this.
+    SaveAs(Option<Then>),
+    Export,
 }
 
 struct App {
@@ -91,13 +111,14 @@ impl App {
             color_space: Default::default(),
         };
         surface.configure(&gpu.device, &config);
-        let frame = Frame::new(&gpu.device, &gpu.queue, format, ed);
+        let themes = blockout_core::data_dir().join(dg_ui::egui_theme::FILE);
+        let frame = Frame::new(&gpu.device, &gpu.queue, format, ed, Some(themes));
         let egui_state = egui_winit::State::new(
             frame.ctx.clone(),
             egui::ViewportId::ROOT,
             &window,
             Some(window.scale_factor() as f32),
-            None,
+            window.theme(),
             Some(gpu.device.limits().max_texture_dimension_2d as usize),
         );
         Ok(State {
@@ -109,6 +130,8 @@ impl App {
             egui_state,
             frame,
             locked: false,
+            dialog: None,
+            title_bar: None,
         })
     }
 }
@@ -156,14 +179,16 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                if confirm_discard(&mut state.frame) {
-                    event_loop.exit();
-                }
+                state.close_level(Then::Quit, event_loop);
             }
             WindowEvent::Focused(false) if state.frame.s.play.is_some() => {
                 // Let go of the mouse when the window loses focus.
                 state.frame.stop_play();
                 state.window.request_redraw();
+            }
+            // The system's new theme takes the title bar with it.
+            WindowEvent::ThemeChanged(_) if state.title_bar.is_some() => {
+                state.window.set_theme(state.title_bar);
             }
             WindowEvent::Resized(size) => {
                 state.config.width = size.width.max(1);
@@ -172,21 +197,14 @@ impl ApplicationHandler for App {
                 state.window.request_redraw();
             }
             WindowEvent::DroppedFile(path) => {
-                if confirm_discard(&mut state.frame) {
-                    open_path(&mut state.frame, path);
-                }
+                state.close_level(Then::OpenPath(path), event_loop);
             }
             WindowEvent::RedrawRequested => {
                 let actions = state.redraw();
                 for a in actions {
-                    if a == Action::Quit {
-                        if confirm_discard(&mut state.frame) {
-                            event_loop.exit();
-                        }
-                    } else {
-                        file_action(&mut state.frame, a);
-                    }
+                    state.act(a, event_loop);
                 }
+                state.poll_dialog(event_loop);
                 state.window.request_redraw();
             }
             _ => {}
@@ -218,6 +236,9 @@ impl State {
         self.gpu.queue.present(surface_frame);
         self.egui_state
             .handle_platform_output(&self.window, out.platform);
+        if let Some(theme) = out.window_theme {
+            self.set_title_bar(theme);
+        }
         self.sync_lock();
         let title = self.frame.s.ed.title();
         if title != self.title {
@@ -225,6 +246,24 @@ impl State {
             self.title = title;
         }
         out.actions
+    }
+
+    /// Makes the title bar match the theme picked, or the system.
+    fn set_title_bar(&mut self, theme: egui::SystemTheme) {
+        self.title_bar = match theme {
+            egui::SystemTheme::SystemDefault => None,
+            egui::SystemTheme::Light => Some(Theme::Light),
+            egui::SystemTheme::Dark => Some(Theme::Dark),
+        };
+        self.window.set_theme(self.title_bar);
+        if self.title_bar.is_none() {
+            // What the system is now: while a theme was picked, the window
+            // may have reported that one instead.
+            self.egui_state.egui_input_mut().system_theme = self.window.theme().map(|t| match t {
+                Theme::Light => egui::Theme::Light,
+                Theme::Dark => egui::Theme::Dark,
+            });
+        }
     }
 
     /// Locks and hides the mouse while playing.
@@ -245,25 +284,150 @@ impl State {
             self.window.set_cursor_visible(true);
         }
     }
-}
 
-/// Asks before throwing away unsaved changes. True: go ahead.
-fn confirm_discard(frame: &mut Frame) -> bool {
-    if !frame.s.ed.dirty() {
-        return true;
-    }
-    let answer = rfd::MessageDialog::new()
-        .set_title("Blockout")
-        .set_description("Save the changes to this level first?")
-        .set_buttons(rfd::MessageButtons::YesNoCancel)
-        .show();
-    match answer {
-        rfd::MessageDialogResult::Yes => {
-            file_action(frame, Action::Save);
-            !frame.s.ed.dirty()
+    /// Does `then`, which closes the open level. With unsaved changes it
+    /// asks first, and the answer comes back as [`Action::Answer`].
+    fn close_level(&mut self, then: Then, event_loop: &ActiveEventLoop) {
+        if self.frame.s.ed.dirty() {
+            // The question needs the mouse, which play mode holds.
+            self.frame.stop_play();
+            self.frame.s.ask = Some(Ask::new(then));
+        } else {
+            self.go_on(then, event_loop);
         }
-        rfd::MessageDialogResult::No => true,
-        _ => false,
+    }
+
+    /// Does `then` without asking.
+    fn go_on(&mut self, then: Then, event_loop: &ActiveEventLoop) {
+        match then {
+            Then::Quit => event_loop.exit(),
+            Then::New => {
+                self.frame.stop_play();
+                self.frame.s.ed = Editor::new(Editor::starter(), None);
+            }
+            Then::Open => {
+                let dialog = level_dialog().set_title("Open a level");
+                self.show_dialog(Goal::Open, dialog);
+            }
+            Then::OpenPath(path) => open_path(&mut self.frame, path),
+        }
+    }
+
+    fn act(&mut self, action: Action, event_loop: &ActiveEventLoop) {
+        match action {
+            Action::Quit => self.close_level(Then::Quit, event_loop),
+            Action::New => self.close_level(Then::New, event_loop),
+            Action::Open => self.close_level(Then::Open, event_loop),
+            Action::Save => self.save(None, event_loop),
+            Action::SaveAs => self.save_as(None),
+            Action::Export => {
+                let name = format!("{}.glb", slug(&self.frame.s.ed.level.name));
+                let dialog = rfd::AsyncFileDialog::new()
+                    .set_title("Export to glTF")
+                    .add_filter("glTF binary", &["glb"])
+                    .set_file_name(name);
+                self.show_dialog(Goal::Export, dialog);
+            }
+            Action::Answer(answer) => {
+                let Some(ask) = self.frame.s.ask.take() else {
+                    return;
+                };
+                match answer {
+                    Answer::Save => self.save(Some(ask.then), event_loop),
+                    Answer::DontSave => self.go_on(ask.then, event_loop),
+                    Answer::Cancel => {}
+                }
+            }
+            // The frame does these itself.
+            Action::PlayFromStart | Action::PlayFromCamera | Action::StopPlay => {}
+        }
+    }
+
+    /// Saves the level, then goes on with `then`. Asks where to save a level
+    /// that has no file yet.
+    fn save(&mut self, then: Option<Then>, event_loop: &ActiveEventLoop) {
+        let ed = &mut self.frame.s.ed;
+        if ed.path.is_none() {
+            return self.save_as(then);
+        }
+        match ed.save() {
+            Ok(()) => {
+                if let Some(then) = then {
+                    self.go_on(then, event_loop);
+                }
+            }
+            Err(e) => ed.say(format!("Could not save: {e:#}")),
+        }
+    }
+
+    fn save_as(&mut self, then: Option<Then>) {
+        let name = format!(
+            "{}.{}",
+            slug(&self.frame.s.ed.level.name),
+            blockout_core::EXTENSION
+        );
+        let dialog = level_dialog()
+            .set_title("Save the level")
+            .set_file_name(name);
+        self.show_dialog(Goal::SaveAs(then), dialog);
+    }
+
+    /// Opens a file dialog over the window. One at a time.
+    fn show_dialog(&mut self, goal: Goal, dialog: rfd::AsyncFileDialog) {
+        if self.dialog.is_some() {
+            return;
+        }
+        let dialog = dialog.set_parent(&*self.window);
+        let picked: Pin<Box<dyn Future<Output = _>>> = match goal {
+            Goal::Open => Box::pin(dialog.pick_file()),
+            Goal::SaveAs(_) | Goal::Export => Box::pin(dialog.save_file()),
+        };
+        self.dialog = Some(Dialog { picked, goal });
+    }
+
+    /// Takes the picked file once the dialog closes. The window looks every
+    /// frame, so nothing has to wake it.
+    fn poll_dialog(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(dialog) = &mut self.dialog else {
+            return;
+        };
+        let Poll::Ready(picked) = dialog
+            .picked
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+        else {
+            return;
+        };
+        let goal = self.dialog.take().map(|d| d.goal);
+        let (Some(goal), Some(file)) = (goal, picked) else {
+            return;
+        };
+        let mut path = file.path().to_path_buf();
+        match goal {
+            Goal::Open => open_path(&mut self.frame, path),
+            Goal::SaveAs(then) => {
+                if !path.to_string_lossy().ends_with(blockout_core::EXTENSION) {
+                    path.set_extension(blockout_core::EXTENSION);
+                }
+                match self.frame.s.ed.save_as(&path) {
+                    Ok(()) => {
+                        if let Some(then) = then {
+                            self.go_on(then, event_loop);
+                        }
+                    }
+                    Err(e) => self.frame.s.ed.say(format!("Could not save: {e:#}")),
+                }
+            }
+            Goal::Export => {
+                let ed = &mut self.frame.s.ed;
+                let result = blockout_core::gltf::export_glb(&ed.level)
+                    .and_then(|bytes| Ok(std::fs::write(&path, bytes)?));
+                match result {
+                    Ok(()) => ed.say(format!("Exported {}", path.display())),
+                    Err(e) => ed.say(format!("Could not export: {e:#}")),
+                }
+            }
+        }
     }
 }
 
@@ -281,67 +445,8 @@ fn open_path(frame: &mut Frame, path: PathBuf) {
     }
 }
 
-fn level_dialog() -> rfd::FileDialog {
-    rfd::FileDialog::new().add_filter("Blockout level", &["json"])
-}
-
-fn file_action(frame: &mut Frame, action: Action) {
-    match action {
-        Action::New => {
-            if confirm_discard(frame) {
-                frame.stop_play();
-                frame.s.ed = Editor::new(Editor::starter(), None);
-            }
-        }
-        Action::Open => {
-            if confirm_discard(frame)
-                && let Some(path) = level_dialog().set_title("Open a level").pick_file()
-            {
-                open_path(frame, path);
-            }
-        }
-        Action::Save if frame.s.ed.path.is_some() => {
-            if let Err(e) = frame.s.ed.save() {
-                frame.s.ed.say(format!("Could not save: {e:#}"));
-            }
-        }
-        Action::Save | Action::SaveAs => {
-            let name = format!(
-                "{}.{}",
-                slug(&frame.s.ed.level.name),
-                blockout_core::EXTENSION
-            );
-            if let Some(mut path) = level_dialog()
-                .set_title("Save the level")
-                .set_file_name(name)
-                .save_file()
-            {
-                if !path.to_string_lossy().ends_with(blockout_core::EXTENSION) {
-                    path.set_extension(blockout_core::EXTENSION);
-                }
-                if let Err(e) = frame.s.ed.save_as(&path) {
-                    frame.s.ed.say(format!("Could not save: {e:#}"));
-                }
-            }
-        }
-        Action::Export => {
-            let name = format!("{}.glb", slug(&frame.s.ed.level.name));
-            if let Some(path) = rfd::FileDialog::new()
-                .set_title("Export to glTF")
-                .add_filter("glTF binary", &["glb"])
-                .set_file_name(name)
-                .save_file()
-            {
-                let result = blockout_core::gltf::export_glb(&frame.s.ed.level)
-                    .and_then(|bytes| Ok(std::fs::write(&path, bytes)?));
-                match result {
-                    Ok(()) => frame.s.ed.say(format!("Exported {}", path.display())),
-                    Err(e) => frame.s.ed.say(format!("Could not export: {e:#}")),
-                }
-            }
-        }
-        _ => {}
-    }
+fn level_dialog() -> rfd::AsyncFileDialog {
+    rfd::AsyncFileDialog::new().add_filter("Blockout level", &["json"])
 }
 
 /// A file name from a level title.

@@ -2,16 +2,19 @@
 //! status bar, and the views in the middle. Play mode hides all of it but
 //! a small display of speed, time and room.
 
+use std::path::PathBuf;
+
 use blockout_core::check::Severity;
 use blockout_core::command::Command;
 use blockout_core::level::{Dir, Level, MarkerType, Piece, Preset, Role};
+use dg_ui::egui_theme_button::{ThemeButton, ThemeEvent};
 use egui::{Color32, RichText};
 use glam::Vec3;
 use serde_json::{Map, Value};
 
 use crate::editor::{Editor, Layout, Tool};
 use crate::play::{Keys, Play};
-use crate::style;
+use crate::style::{self, Look};
 
 /// Things the window itself must do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +28,37 @@ pub enum Action {
     PlayFromStart,
     PlayFromCamera,
     StopPlay,
+    /// The answer to the question about unsaved changes.
+    Answer(Answer),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Save,
+    DontSave,
+    Cancel,
+}
+
+/// What closes the open level, and so waits while its changes are unsaved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Then {
+    Quit,
+    New,
+    Open,
+    OpenPath(PathBuf),
+}
+
+/// The question about unsaved changes, while it is on screen.
+pub struct Ask {
+    pub then: Then,
+    /// Not drawn yet: its first button takes the keyboard when it is.
+    fresh: bool,
+}
+
+impl Ask {
+    pub fn new(then: Then) -> Self {
+        Self { then, fresh: true }
+    }
 }
 
 /// The open level and the play run, if one is going.
@@ -35,6 +69,12 @@ pub struct Session {
     pub look: (f32, f32),
     /// The help window is open.
     pub help: bool,
+    /// The question about unsaved changes. The app asks it here, not in a
+    /// system message box: Windows shows such a box only when the window has
+    /// nothing left to draw, and this one always draws the next frame.
+    pub ask: Option<Ask>,
+    /// The theme button in the status bar.
+    pub themes: ThemeButton,
 }
 
 pub struct Out {
@@ -69,14 +109,18 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         play_ui(ui, s, &mut out);
         return out;
     }
-    keys(ui, s, &mut out);
+    // The open theme list has the keys, as has the question.
+    if s.ask.is_none() && !s.themes.is_open() {
+        keys(ui, s, &mut out);
+    }
     menu(ui, s, &mut out);
     toolbar(ui, &mut s.ed);
-    status_bar(ui, &s.ed);
+    status_bar(ui, s);
     problems_panel(ui, &mut s.ed);
     pieces_panel(ui, &mut s.ed);
     properties_panel(ui, &mut s.ed);
 
+    let look = style::look(ui.ctx());
     let rect = ui.available_rect_before_wrap();
     let ed = &mut s.ed;
     let (r3, rp) = match ed.layout {
@@ -119,30 +163,61 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         ui.painter().vline(
             rect.center().x,
             rect.y_range(),
-            egui::Stroke::new(2.0, Color32::from_gray(170)),
+            egui::Stroke::new(2.0, look.border),
         );
     }
     out.view3d = r3;
     if s.help {
         help_window(ui, &mut s.help);
     }
+    if let Some(ask) = &mut s.ask {
+        ask_window(ui, ask, &mut out);
+    }
     out
 }
 
+/// "Save the changes?", over everything else. Enter saves, Escape cancels.
+fn ask_window(ui: &egui::Ui, ask: &mut Ask, out: &mut Out) {
+    let mut answer = None;
+    let modal = egui::Modal::new(egui::Id::unique("unsaved changes")).show(ui.ctx(), |ui| {
+        ui.set_width(330.0);
+        ui.heading("Save the changes to this level?");
+        ui.add_space(4.0);
+        ui.label("They are lost if you don't save them.");
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            let save = ui.button("Save");
+            if std::mem::take(&mut ask.fresh) {
+                save.request_focus();
+            }
+            if save.clicked() {
+                answer = Some(Answer::Save);
+            }
+            if ui.button("Don't save").clicked() {
+                answer = Some(Answer::DontSave);
+            }
+            if ui.button("Cancel").clicked() {
+                answer = Some(Answer::Cancel);
+            }
+        });
+    });
+    if answer.is_none() && modal.should_close() {
+        answer = Some(Answer::Cancel);
+    }
+    out.actions.extend(answer.map(Action::Answer));
+}
+
 fn view_label(ui: &egui::Ui, r: egui::Rect, text: &str) {
+    let look = style::look(ui.ctx());
     let painter = ui.painter_at(r);
-    let g = painter.layout_no_wrap(
-        text.into(),
-        egui::FontId::proportional(12.0),
-        Color32::from_gray(40),
-    );
+    let g = painter.layout_no_wrap(text.into(), egui::FontId::proportional(12.0), look.text);
     let at = r.left_top() + egui::vec2(8.0, 6.0);
     painter.rect_filled(
         egui::Rect::from_min_size(at - egui::vec2(5.0, 2.0), g.size() + egui::vec2(10.0, 4.0)),
         4.0,
-        Color32::from_white_alpha(200),
+        look.label,
     );
-    painter.galley(at, g, Color32::from_gray(40));
+    painter.galley(at, g, look.text);
 }
 
 fn keys(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
@@ -249,7 +324,7 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
     egui::Panel::top("menu")
         .frame(
             egui::Frame::new()
-                .fill(Color32::from_gray(246))
+                .fill(style::look(ui.ctx()).title_bar)
                 .inner_margin(egui::Margin::symmetric(6, 2)),
         )
         .show(ui, |ui| {
@@ -327,6 +402,10 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
                     {
                         ed.scene_version += 1;
                     }
+                    if ui.button("Theme…").clicked() {
+                        s.themes.toggle(ui.ctx());
+                    }
+                    ui.separator();
                     if ui.button("Clear play trails").clicked() {
                         ed.trails.clear();
                         ed.scene_version += 1;
@@ -350,15 +429,16 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
 }
 
 fn toolbar(ui: &mut egui::Ui, ed: &mut Editor) {
+    let look = style::look(ui.ctx());
     egui::Panel::top("tools")
-        .frame(egui::Frame::new().fill(Color32::from_gray(240)).inner_margin(egui::Margin::symmetric(8, 5)))
+        .frame(egui::Frame::new().fill(look.title_bar).inner_margin(egui::Margin::symmetric(8, 5)))
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 for t in TOOLS {
                     let on = ed.tool == t;
                     let text = RichText::new(t.label());
                     let text = match t {
-                        Tool::Marker(m) => text.color(marker_color(m)),
+                        Tool::Marker(m) => text.color(marker_color(m, look.dark)),
                         _ => text,
                     };
                     if ui.selectable_label(on, text).on_hover_text(t.hint()).clicked() {
@@ -384,20 +464,21 @@ fn toolbar(ui: &mut egui::Ui, ed: &mut Editor) {
         });
 }
 
-fn marker_color(m: MarkerType) -> Color32 {
-    let c = m.color();
-    Color32::from_rgb(
-        (c[0] * 200.0) as u8,
-        (c[1] * 200.0) as u8,
-        (c[2] * 200.0) as u8,
-    )
+/// The marker's colour as text: darker on a light theme, lighter on a dark
+/// one.
+fn marker_color(m: MarkerType, dark: bool) -> Color32 {
+    let to = |v: f32| if dark { 90.0 + v * 165.0 } else { v * 200.0 };
+    let [r, g, b] = m.color().map(|v| to(v) as u8);
+    Color32::from_rgb(r, g, b)
 }
 
-fn status_bar(ui: &mut egui::Ui, ed: &Editor) {
+fn status_bar(ui: &mut egui::Ui, s: &mut Session) {
+    let look = style::look(ui.ctx());
+    let ed = &mut s.ed;
     egui::Panel::bottom("status")
         .frame(
             egui::Frame::new()
-                .fill(Color32::from_gray(240))
+                .fill(look.status_bar)
                 .inner_margin(egui::Margin::symmetric(10, 3)),
         )
         .show(ui, |ui| {
@@ -405,11 +486,11 @@ fn status_bar(ui: &mut egui::Ui, ed: &Editor) {
                 let r = &ed.report;
                 let (e, w) = (r.errors(), r.warnings());
                 let col = if e > 0 {
-                    style::ERROR
+                    look.error
                 } else if w > 0 {
-                    style::WARNING
+                    look.warning
                 } else {
-                    style::GOOD
+                    look.good
                 };
                 ui.label(RichText::new(format!("{e} errors, {w} warnings")).color(col));
                 ui.label(format!("reach {:.0}%", r.stats.reachable * 100.0));
@@ -424,12 +505,20 @@ fn status_bar(ui: &mut egui::Ui, ed: &Editor) {
                     Some((t, at)) if at.elapsed().as_secs() < 6 => t.clone(),
                     _ => ed.tool.hint().to_string(),
                 };
-                ui.label(RichText::new(text).color(style::MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(ThemeEvent::SaveFailed(text)) = s.themes.show(ui) {
+                        ed.say(text);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(RichText::new(text).color(look.muted)).truncate());
+                    });
+                });
             });
         });
 }
 
 fn problems_panel(ui: &mut egui::Ui, ed: &mut Editor) {
+    let look = style::look(ui.ctx());
     egui::Panel::bottom("problems")
         .resizable(true)
         .default_size(130.0)
@@ -439,21 +528,21 @@ fn problems_panel(ui: &mut egui::Ui, ed: &mut Editor) {
                 ui.strong("Problems");
                 ui.label(
                     RichText::new("numbered as in the plan view; click one to select its pieces")
-                        .color(style::MUTED),
+                        .color(look.muted),
                 );
             });
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if ed.report.problems.is_empty() {
-                        ui.label(RichText::new("None found.").color(style::GOOD));
+                        ui.label(RichText::new("None found.").color(look.good));
                     }
                     let mut pick: Option<Vec<String>> = None;
                     for (i, p) in ed.report.problems.iter().enumerate() {
                         let (col, sev) = match p.severity {
-                            Severity::Error => (style::ERROR, "error"),
-                            Severity::Warning => (style::WARNING, "warning"),
-                            Severity::Info => (style::INFO, "info"),
+                            Severity::Error => (look.error, "error"),
+                            Severity::Warning => (look.warning, "warning"),
+                            Severity::Info => (look.info, "info"),
                         };
                         let text =
                             RichText::new(format!("{}. {sev} [{}]: {}", i + 1, p.check, p.message))
@@ -501,6 +590,7 @@ fn problems_panel(ui: &mut egui::Ui, ed: &mut Editor) {
 }
 
 fn pieces_panel(ui: &mut egui::Ui, ed: &mut Editor) {
+    let look = style::look(ui.ctx());
     egui::Panel::left("pieces")
         .resizable(true)
         .default_size(200.0)
@@ -519,7 +609,10 @@ fn pieces_panel(ui: &mut egui::Ui, ed: &mut Editor) {
                         let on = ed.selection.iter().any(|s| s == name);
                         let indent = matches!(p, Piece::Opening(_));
                         let text = format!("{}{name}  ", if indent { "    " } else { "" });
-                        let r = ui.selectable_label(on, RichText::new(text).append_small(p.kind()));
+                        let r = ui.selectable_label(
+                            on,
+                            RichText::new(text).append_small(p.kind(), &look, on),
+                        );
                         if r.clicked() || r.double_clicked() {
                             let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
                             click = Some((
@@ -542,18 +635,18 @@ fn pieces_panel(ui: &mut egui::Ui, ed: &mut Editor) {
 }
 
 trait AppendSmall {
-    fn append_small(self, text: &str) -> egui::WidgetText;
+    fn append_small(self, small: &str, look: &Look, selected: bool) -> egui::WidgetText;
 }
 
 impl AppendSmall for RichText {
-    fn append_small(self, small: &str) -> egui::WidgetText {
+    fn append_small(self, small: &str, look: &Look, selected: bool) -> egui::WidgetText {
         let mut job = egui::text::LayoutJob::default();
         job.append(
             self.text(),
             0.0,
             egui::TextFormat {
                 font_id: egui::FontId::proportional(14.0),
-                color: Color32::from_gray(30),
+                color: look.text,
                 ..Default::default()
             },
         );
@@ -562,7 +655,8 @@ impl AppendSmall for RichText {
             0.0,
             egui::TextFormat {
                 font_id: egui::FontId::proportional(11.0),
-                color: style::MUTED,
+                // Too faint on the colour of a selected row in some themes.
+                color: if selected { look.text } else { look.muted },
                 ..Default::default()
             },
         );
@@ -602,6 +696,7 @@ fn properties_panel(ui: &mut egui::Ui, ed: &mut Editor) {
 }
 
 fn level_properties(ui: &mut egui::Ui, ed: &mut Editor) {
+    let look = style::look(ui.ctx());
     ui.strong("Level");
     let mut name = ed.level.name.clone();
     ui.horizontal(|ui| {
@@ -689,7 +784,7 @@ fn level_properties(ui: &mut egui::Ui, ed: &mut Editor) {
             "A running jump clears {:.1} m.",
             ed.level.player.jump_distance()
         ))
-        .color(style::MUTED),
+        .color(look.muted),
     );
     ui.add_space(8.0);
     ui.strong("Level size");
@@ -699,7 +794,7 @@ fn level_properties(ui: &mut egui::Ui, ed: &mut Editor) {
         st.pieces, st.rooms, st.floor_area
     ));
     ui.add_space(8.0);
-    ui.label(RichText::new("Select a piece to change it.").color(style::MUTED));
+    ui.label(RichText::new("Select a piece to change it.").color(look.muted));
 }
 
 fn player_label(k: &str) -> String {
@@ -769,6 +864,7 @@ fn field_label(key: &str) -> &str {
 }
 
 fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
+    let look = style::look(ui.ctx());
     let Some(piece) = ed.level.get(name).cloned() else {
         return;
     };
@@ -920,9 +1016,9 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
         ui.strong("Problems");
         for (i, p) in mine {
             let col = match p.severity {
-                Severity::Error => style::ERROR,
-                Severity::Warning => style::WARNING,
-                Severity::Info => style::INFO,
+                Severity::Error => look.error,
+                Severity::Warning => look.warning,
+                Severity::Info => look.info,
             };
             ui.label(RichText::new(format!("{}. {}", i + 1, p.message)).color(col));
         }

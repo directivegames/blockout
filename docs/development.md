@@ -21,9 +21,11 @@ cargo run -p blockout -- examples/demo.blockout.json
 cargo run -p blockout-cli -- check examples/demo.blockout.json
 ```
 
-`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play]` draws the window into an image without opening it, for scripts and agents. The 3D views fall back to a software GPU when there is no graphics card.
+`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play] [--theme <name>]` draws the window into an image without opening it, for scripts and agents. The theme is GitHub Light unless `--theme` names another. The 3D views fall back to a software GPU when there is no graphics card.
 
 Needs a stable Rust toolchain (edition 2024). On Windows, the MSVC build tools; on macOS, the Xcode command line tools.
+
+The colour themes and the button that picks one come from `dg-ui` in [dg-app-kit](https://github.com/directivegames/dg-app-kit), with its `egui` feature. Until a version with that feature is on crates.io, the `[patch.crates-io]` lines in `Cargo.toml` take it from `../dg-app-kit`, so dg-app-kit must be checked out beside this repository. CI cannot build this: publish dg-ui first, then remove those lines and raise the version.
 
 ## Test
 

@@ -46,7 +46,7 @@ To see the app without a person at the screen, draw it into an image:
 cargo run -p blockout -- examples/demo.blockout.json --screenshot target/shot.png
 ```
 
-`--layout split|3d|plan`, `--select <piece>` and `--play` change what it shows.
+`--layout split|3d|plan`, `--select <piece>`, `--play` and `--theme <name>` change what it shows. Check UI changes in a light and a dark theme.
 
 ## Rules
 

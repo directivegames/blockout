@@ -15,7 +15,7 @@ mod renderer;
 pub mod scene;
 
 pub use camera::Camera;
-pub use renderer::{BACKGROUND, Renderer, SAMPLE_COUNT};
+pub use renderer::{Backdrop, Renderer, SAMPLE_COUNT};
 
 use blockout_core::check::Report;
 use blockout_core::geom::{Aabb, Built, build};
@@ -53,6 +53,8 @@ pub struct SceneInput<'a> {
     pub cells: Option<(&'a [Cell], f32)>,
     /// Draw markers and notes.
     pub show_markers: bool,
+    /// What is around the level.
+    pub backdrop: Backdrop,
 }
 
 /// Which way an image looks at the level.
@@ -181,6 +183,7 @@ pub fn render_image(
             lines: &lines,
             cells: report.map(|r| (r.cells.as_slice(), r.cell)),
             show_markers: true,
+            backdrop: Backdrop::default(),
         },
     );
     let aspect = size.0 as f32 / size.1 as f32;

@@ -7,6 +7,7 @@ use glam::Vec2;
 
 use crate::editor::{Editor, Layout, Tool};
 use crate::frame::Frame;
+use crate::ui::{Action, Answer, Ask, Then};
 
 const W: u32 = 1400;
 const H: u32 = 900;
@@ -24,6 +25,10 @@ struct Rig {
     events: Vec<Event>,
     mods: Modifiers,
     sent_mods: Modifiers,
+    /// What the window was asked to do.
+    actions: Vec<Action>,
+    /// What the title bar was last told to be.
+    title_bar: Option<egui::SystemTheme>,
 }
 
 impl Rig {
@@ -48,7 +53,7 @@ impl Rig {
         let view = texture.create_view(&Default::default());
         let mut ed = Editor::new(level, path);
         ed.layout = Layout::Plan;
-        let frame = Frame::new(&gpu.device, &gpu.queue, format, ed);
+        let frame = Frame::new(&gpu.device, &gpu.queue, format, ed, None);
         let mut rig = Self {
             _turn: turn,
             gpu,
@@ -58,6 +63,8 @@ impl Rig {
             events: Vec::new(),
             mods: Modifiers::NONE,
             sent_mods: Modifiers::NONE,
+            actions: Vec::new(),
+            title_bar: None,
         };
         rig.step(3);
         Some(rig)
@@ -86,7 +93,8 @@ impl Rig {
             let out = self
                 .frame
                 .draw(&self.gpu.device, &self.gpu.queue, &self.view, (W, H), raw);
-            drop(out);
+            self.actions.extend(out.actions);
+            self.title_bar = out.window_theme.or(self.title_bar);
         }
     }
 
@@ -277,4 +285,58 @@ fn a_change_on_disk_is_reloaded_as_an_undo_step() {
     assert!(!rig.ed().dirty());
     rig.ed().undo();
     assert_eq!(rig.ed().level.name, demo().name);
+}
+
+#[test]
+fn the_question_about_unsaved_changes_takes_the_keys_until_it_is_answered() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    let answers = |rig: &mut Rig, key| {
+        rig.frame.s.ask = Some(Ask::new(Then::Quit));
+        rig.step(3);
+        rig.actions.clear();
+        rig.tap(key);
+        std::mem::take(&mut rig.actions)
+    };
+    assert_eq!(
+        answers(&mut rig, Key::Enter),
+        [Action::Answer(Answer::Save)],
+        "Enter saves"
+    );
+    assert_eq!(
+        answers(&mut rig, Key::Escape)[0],
+        Action::Answer(Answer::Cancel)
+    );
+    assert_eq!(answers(&mut rig, Key::P), [], "the level's keys are off");
+    rig.frame.s.ask = None;
+    rig.step(2);
+    rig.actions.clear();
+    rig.mods = Modifiers::COMMAND;
+    rig.tap(Key::S);
+    assert_eq!(rig.actions, [Action::Save], "and on again afterwards");
+}
+
+#[test]
+fn the_open_theme_list_has_the_arrow_keys_and_the_title_bar_follows_it() {
+    let Some(mut rig) = Rig::new(demo(), None) else {
+        return;
+    };
+    rig.ed().select(Some("cover_1"), false);
+    let before = position(rig.ed(), "cover_1");
+    let ctx = rig.frame.ctx.clone();
+    rig.frame.s.themes.toggle(&ctx);
+    rig.step(3);
+    rig.tap(Key::End);
+    rig.step(1);
+    assert_eq!(dg_ui::egui_theme::current(&ctx).name, "Tokyo Night");
+    assert_eq!(rig.title_bar, Some(egui::SystemTheme::Dark));
+    rig.tap(Key::Escape);
+    rig.step(1);
+    assert_eq!(dg_ui::egui_theme::current(&ctx).name, "GitHub Light");
+    assert_eq!(rig.title_bar, Some(egui::SystemTheme::Light));
+    assert_eq!(position(rig.ed(), "cover_1"), before, "nothing moved");
+    assert!(rig.ed().selection.iter().any(|n| n == "cover_1"));
+    rig.tap(Key::ArrowLeft);
+    assert_ne!(position(rig.ed(), "cover_1"), before, "and now it does");
 }

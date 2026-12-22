@@ -225,6 +225,7 @@ dependencies = [
  "blockout-core",
  "blockout-render",
  "blockout-sim",
+ "dg-ui",
  "dg-update",
  "egui",
  "egui-wgpu",
@@ -521,6 +522,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a98ffa58d92be08dec8d36ac3b6d621162fa26fcc4e181a823295a6a0c97399d"
 dependencies = [
  "dg-update",
+ "serde_json",
+]
+
+[[package]]
+name = "dg-ui"
+version = "0.6.0"
+dependencies = [
+ "egui",
+ "serde",
  "serde_json",
 ]
 

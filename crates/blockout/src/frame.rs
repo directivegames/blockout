@@ -2,9 +2,12 @@
 //! renderer) under them. Used by the window and by `--screenshot`, which
 //! draws into an image instead.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
-use blockout_render::{Line, Renderer, SceneInput, report_lines};
+use blockout_render::{Backdrop, Line, Renderer, SceneInput, report_lines};
+use dg_ui::egui_theme::{Appearance, Themes};
+use dg_ui::egui_theme_button::ThemeButton;
 use glam::Vec3;
 
 use crate::editor::Editor;
@@ -17,7 +20,7 @@ pub struct Frame {
     renderer: Renderer,
     pub s: Session,
     /// What the 3D scene was last built from.
-    built_for: Option<(u64, bool, bool)>,
+    built_for: Option<(u64, bool, bool, Backdrop)>,
     started: Instant,
 }
 
@@ -25,19 +28,34 @@ pub struct FrameOut {
     pub platform: egui::PlatformOutput,
     /// Actions the window must carry out (files, quitting).
     pub actions: Vec<Action>,
+    /// Whether the title bar should be light or dark, when that changed.
+    pub window_theme: Option<egui::SystemTheme>,
 }
 
 const TRAIL_COLOR: [f32; 4] = [0.85, 0.1, 0.75, 1.0];
 
 impl Frame {
+    /// `theme_file` holds the user's choice of theme. Without one the frame
+    /// starts in the light theme and keeps nothing, for tests and images.
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
         ed: Editor,
+        theme_file: Option<PathBuf>,
     ) -> Self {
         let ctx = egui::Context::default();
         crate::style::apply(&ctx);
+        let themes = match theme_file {
+            Some(file) => ThemeButton::new(file, || None, &ctx),
+            None => {
+                let light = Themes {
+                    appearance: Appearance::Light,
+                    ..Default::default()
+                };
+                ThemeButton::with_store(light, |_| Ok(()), &ctx)
+            }
+        };
         Self {
             ctx,
             egui_renderer: egui_wgpu::Renderer::new(
@@ -56,6 +74,8 @@ impl Frame {
                 play: None,
                 look: (0.0, 0.0),
                 help: false,
+                ask: None,
+                themes: themes.in_status_bar(),
             },
             built_for: None,
             started: Instant::now(),
@@ -147,7 +167,13 @@ impl Frame {
         // The 3D scene, rebuilt when what it shows has changed.
         let playing = self.s.play.is_some();
         let third = self.s.play.as_ref().is_some_and(|p| p.third_person);
-        let key = (self.s.ed.scene_version, playing, third);
+        let look = crate::style::look(&ctx);
+        let rgb = |c: egui::Color32| [c.r(), c.g(), c.b()].map(|v| f32::from(v) / 255.0);
+        let backdrop = Backdrop {
+            sky: rgb(look.sky),
+            ground: rgb(look.ground),
+        };
+        let key = (self.s.ed.scene_version, playing, third, backdrop);
         if self.built_for != Some(key) || third {
             self.built_for = Some(key);
             let ed = &self.s.ed;
@@ -186,6 +212,7 @@ impl Frame {
                     lines: &lines,
                     cells,
                     show_markers: !playing,
+                    backdrop,
                 },
             );
         }
@@ -246,7 +273,17 @@ impl Frame {
         }
         // Every delta has been applied above.
         full.textures_delta.clear();
+        let window_theme = full
+            .viewport_output
+            .values()
+            .flat_map(|viewport| &viewport.commands)
+            .filter_map(|command| match command {
+                egui::ViewportCommand::SetTheme(theme) => Some(*theme),
+                _ => None,
+            })
+            .next_back();
         FrameOut {
+            window_theme,
             platform: full.platform_output,
             actions,
         }

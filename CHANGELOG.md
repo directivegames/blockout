@@ -5,6 +5,9 @@ The release workflow fails if the section is missing.
 
 ## Unreleased
 
+- Themes: the palette button at the right of the status bar, or View > Theme…, picks one of 20 light and dark themes, or matches the system. They are the same themes as in the other Directive Games apps. The title bar and the views follow.
+- Closing Blockout with unsaved changes works on Windows: the question about saving them now shows inside the window. It used to open invisibly, and the window stopped answering.
+
 ## 0.1.0 (2026-12-21)
 
 - The first version of Blockout: a prototype.

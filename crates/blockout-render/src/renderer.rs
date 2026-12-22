@@ -9,8 +9,24 @@ use crate::scene::{self, Geometry, Tris, VERTEX_ATTRIBUTES, Vertex};
 pub const SAMPLE_COUNT: u32 = 4;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
-/// The background, sRGB.
-pub const BACKGROUND: [f32; 3] = [0.86, 0.88, 0.91];
+/// What is around the level: colours in sRGB.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Backdrop {
+    /// Behind everything.
+    pub sky: [f32; 3],
+    /// The see-through ground under the level.
+    pub ground: [f32; 3],
+}
+
+/// The light backdrop of images, and of the app before it has a theme.
+impl Default for Backdrop {
+    fn default() -> Self {
+        Self {
+            sky: [0.86, 0.88, 0.91],
+            ground: [0.78, 0.8, 0.83],
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -72,6 +88,7 @@ pub struct Renderer {
     globals_bg: wgpu::BindGroup,
     targets: Option<Targets>,
     scene: GpuScene,
+    sky: [f32; 3],
 }
 
 struct PipelineSpec<'a> {
@@ -214,6 +231,7 @@ impl Renderer {
             globals_bg,
             targets: None,
             scene: GpuScene::default(),
+            sky: Backdrop::default().sky,
         }
     }
 
@@ -225,6 +243,7 @@ impl Renderer {
         _queue: &wgpu::Queue,
         input: &crate::SceneInput,
     ) {
+        self.sky = input.backdrop.sky;
         let geo = scene::build(input);
         self.upload(device, &geo);
     }
@@ -300,7 +319,7 @@ impl Renderer {
         let w = viewport[2].min(size.0 as f32 - x).max(1.0);
         let h = viewport[3].min(size.1 as f32 - y).max(1.0);
         let aspect = w / h;
-        let bg = scene::linear3(BACKGROUND);
+        let bg = scene::linear3(self.sky);
         let sun = Vec3::new(0.4, 1.0, 0.25).normalize();
         let globals = Globals {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),

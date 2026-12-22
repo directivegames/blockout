@@ -19,6 +19,7 @@ mod view3d;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use dg_ui::egui_theme;
 
 /// Blockout as the updater knows it (`app-spec.rs`, shared with `cargo
 /// xtask dist`).
@@ -35,6 +36,7 @@ program, such as blockout-cli or an AI agent, changes it.
       --layout split|3d|plan which views to show
       --select <name>        select a piece first
       --play                 show play mode, from the start marker
+      --theme <name>         its theme, such as \"GitHub Dark\" (default GitHub Light)
   -V, --version            print the version
   --update                 install the latest release, if newer, and exit
   -h, --help               print this help
@@ -88,6 +90,16 @@ fn run(args: Vec<String>) -> Result<()> {
             }
             "--select" => shot.select.push(value()?),
             "--play" => shot.play = true,
+            "--theme" => {
+                let name = value()?;
+                shot.theme = Some(egui_theme::find(&name).with_context(|| {
+                    let names: Vec<&str> = egui_theme::all().iter().map(|t| &*t.name).collect();
+                    format!(
+                        "no theme is called {name:?}: use one of {}",
+                        names.join(", ")
+                    )
+                })?);
+            }
             other if other.starts_with('-') => bail!("unknown option {other}\n\n{USAGE}"),
             path => file = Some(PathBuf::from(path)),
         }
@@ -105,6 +117,7 @@ struct Shot {
     layout: Option<editor::Layout>,
     select: Vec<String>,
     play: bool,
+    theme: Option<&'static egui_theme::Theme>,
 }
 
 /// Draws the window's contents into an image, without a window: for
@@ -145,7 +158,11 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let mut frame = frame::Frame::new(&gpu.device, &gpu.queue, format, ed);
+    let mut frame = frame::Frame::new(&gpu.device, &gpu.queue, format, ed, None);
+    if let Some(theme) = shot.theme {
+        let themes = egui_theme::Themes::default().picking(&theme.name, theme.dark);
+        egui_theme::apply(&themes, &frame.ctx);
+    }
     if shot.play {
         frame.start_play(false);
     }

@@ -11,6 +11,7 @@ anyhow.workspace = true
 blockout-core.workspace = true
 blockout-render.workspace = true
 blockout-sim.workspace = true
+dg-ui.workspace = true
 dg-update.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true

@@ -12,7 +12,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use glam::{Vec2 as V2, Vec3};
 
 use crate::editor::{Editor, Tool};
-use crate::style;
+use crate::style::{self, Look};
 
 /// A drag in the plan view.
 #[derive(Debug, Clone)]
@@ -85,8 +85,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         center: ed.plan.center,
         scale: ed.plan.scale,
     };
-    painter.rect_filled(rect, 0.0, style::PLAN_BG);
-    grid(&painter, &v);
+    let look = style::look(ui.ctx());
+    painter.rect_filled(rect, 0.0, look.plan);
+    grid(&painter, &v, &look);
 
     // Shapes, lower first.
     let mut solids: Vec<_> = ed
@@ -212,7 +213,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             && let Some(b) = piece_bounds(&ed.level, p)
         {
             let r = v.rect_world(b.min.x, b.min.z, b.max.x, b.max.z).expand(2.0);
-            painter.rect_stroke(r, 0.0, Stroke::new(2.0, style::SELECT), StrokeKind::Outside);
+            painter.rect_stroke(r, 0.0, Stroke::new(2.0, look.select), StrokeKind::Outside);
         }
     }
     let handles = resize_handles(ed, &v);
@@ -221,7 +222,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             Rect::from_center_size(*p, Vec2::splat(9.0)),
             1.0,
             Color32::WHITE,
-            Stroke::new(1.5, style::SELECT),
+            Stroke::new(1.5, look.select),
             StrokeKind::Inside,
         );
     }
@@ -250,10 +251,10 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             }
             _ => v.to_screen(b.center().x, b.center().z),
         };
-        let galley = painter.layout(text, font.clone(), Color32::from_gray(20), f32::INFINITY);
+        let galley = painter.layout(text, font.clone(), look.text, f32::INFINITY);
         let r = Rect::from_center_size(at, galley.size()).expand(2.0);
-        painter.rect_filled(r, 2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 170));
-        painter.galley(r.min + Vec2::splat(2.0), galley, Color32::from_gray(20));
+        painter.rect_filled(r, 2.0, look.label);
+        painter.galley(r.min + Vec2::splat(2.0), galley, look.text);
     }
 
     // Numbered problems, as in the problems list.
@@ -261,9 +262,9 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         let Some(at) = p.at else { continue };
         let c = v.to_screen(at[0], at[2]);
         let col = match p.severity {
-            Severity::Error => style::ERROR,
-            Severity::Warning => style::WARNING,
-            Severity::Info => style::INFO,
+            Severity::Error => style::ERROR_MARK,
+            Severity::Warning => style::WARNING_MARK,
+            Severity::Info => style::INFO_MARK,
         };
         painter.circle_filled(c, 9.0, col);
         painter.text(
@@ -284,8 +285,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         painter.rect(
             r,
             0.0,
-            style::SELECT.gamma_multiply(0.15),
-            Stroke::new(1.5, style::SELECT),
+            look.select.gamma_multiply(0.15),
+            Stroke::new(1.5, look.select),
             StrokeKind::Inside,
         );
         painter.text(
@@ -293,7 +294,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             egui::Align2::LEFT_TOP,
             format!("{} × {} m", b.x - a.x, b.y - a.y),
             egui::FontId::proportional(13.0),
-            Color32::from_gray(30),
+            look.text,
         );
     }
 
@@ -304,20 +305,20 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
     let x1 = rect.right() - 16.0;
     painter.line_segment(
         [Pos2::new(x1 - px, y), Pos2::new(x1, y)],
-        Stroke::new(3.0, Color32::from_gray(40)),
+        Stroke::new(3.0, look.text),
     );
     painter.text(
         Pos2::new(x1 - px / 2.0, y - 4.0),
         egui::Align2::CENTER_BOTTOM,
         format!("{len} m"),
         egui::FontId::proportional(12.0),
-        Color32::from_gray(40),
+        look.text,
     );
     // North arrow, top right.
     let tip = rect.right_top() + Vec2::new(-20.0, 30.0);
     painter.add(egui::Shape::convex_polygon(
         vec![tip, tip + Vec2::new(6.0, 16.0), tip + Vec2::new(-6.0, 16.0)],
-        Color32::from_gray(40),
+        look.text,
         Stroke::NONE,
     ));
     painter.text(
@@ -325,7 +326,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         egui::Align2::CENTER_TOP,
         "N",
         egui::FontId::proportional(12.0),
-        Color32::from_gray(40),
+        look.text,
     );
 
     interact(ui, &resp, ed, &v, &handles);
@@ -703,13 +704,12 @@ fn resize_command(ed: &Editor, name: &str, ex: i8, ez: i8, cur: V2) -> Option<Co
     })
 }
 
-fn grid(painter: &egui::Painter, v: &View) {
+fn grid(painter: &egui::Painter, v: &View, look: &Look) {
     let r = v.rect;
     let a = v.to_world(r.min);
     let b = v.to_world(r.max);
     let step = if v.scale >= 10.0 { 1.0 } else { 5.0 };
-    let minor = Color32::from_rgba_unmultiplied(0, 0, 30, 14);
-    let major = Color32::from_rgba_unmultiplied(0, 0, 30, 34);
+    let (minor, major) = (look.plan_minor, look.plan_major);
     let mut x = (a.x / step).floor() * step;
     while x <= b.x {
         let c = if (x / 5.0).round() * 5.0 == x {

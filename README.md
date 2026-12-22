@@ -43,6 +43,8 @@ The window shows the level in 3D and from above, side by side. Pieces are listed
 
 While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, N to drop a note, Esc to go back to editing.
 
+The palette button at the right of the status bar, or View > Theme…, picks the colours: light or dark as your system is, or one of 20 themes, the same as in the other Directive Games apps. The arrow keys show each theme as you reach it, Enter keeps it, and Esc goes back.
+
 "Cut plan at" on the toolbar shows only what is below a height in the top view, for levels with more than one floor.
 
 When another program changes the open file (the command line, an AI agent, a text editor), the window reloads it. Ctrl+Z takes the reload back.
