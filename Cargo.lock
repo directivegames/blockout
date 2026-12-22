@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "blockout"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "blockout-core",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "blockout-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -258,7 +258,7 @@ dependencies = [
 
 [[package]]
 name = "blockout-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "blockout-render"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blockout-core",
  "bytemuck",
@@ -288,7 +288,7 @@ dependencies = [
 
 [[package]]
 name = "blockout-sim"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "blockout-core",
  "glam 0.34.4",
@@ -3553,7 +3553,7 @@ checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dg-dist",
  "dg-update",

@@ -3,6 +3,13 @@
 Each release's notes come from its section here (`## <version> (<date>)`).
 The release workflow fails if the section is missing.
 
+## 0.3.0 (2026-12-22)
+
+Play mode looks much better: real light and shadows, and a moving body for the player.
+
+- Playing has realistic light: a sun with shadows that are crisp up close and soften away from what casts them, a sky, darker corners, and surfaces that take the light as real ones do. L turns it off and on, and Blockout remembers it.
+- The view from behind (V) shows a mannequin as tall as the level's player. It stands, walks, runs, crouches, jumps and lands with you, and sets its feet on the steps it climbs. From the player's own eyes you see its shadow.
+
 ## 0.2.0 (2026-12-22)
 
 The first version you can download. Blockout builds game levels from simple shapes, checks them, and lets you play them right away. New since the 0.1.0 prototype:
