@@ -3,8 +3,9 @@
 //! Such a level is made of brushes (solids without dents, given by the
 //! planes around them), patches (curved sheets) and entities (places and
 //! gadgets: where players appear, items, jump pads, teleporters, lifts).
-//! They become our brushes and blocks, curves, markers and gadgets. Pictures
-//! on the walls, lights and sounds are left out: a blockout has none.
+//! They become our brushes and blocks, curves, markers and gadgets. The
+//! pictures on their sides become materials, from the `.pk3` files beside the
+//! level. Lights and sounds are left out.
 //!
 //! It reads the finished level (`.bsp`), the editor's file (`.map`), and
 //! `.pk3` files, which are zip files with many levels in them.
@@ -13,22 +14,26 @@
 //! metre here, which makes its player 1.75 m tall.
 
 mod bsp;
+mod look;
 mod map;
 mod zip;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
+use std::rc::Rc;
 
 use anyhow::{Context as _, Result, bail};
 use glam::{DVec3, Vec3};
 
 use crate::floor::Floor;
-use crate::geom::{Aabb, Built, build, ray_shape};
+use crate::geom::{Aabb, Built, build, piece_bounds, ray_shape};
 use crate::hull::Hull;
 use crate::level::{
     Block, Brush, Curve, JumpPad, Level, Lift, Marker, MarkerType, Piece, Player, Preset, Role,
     Teleporter,
 };
+use crate::material::{See, Skin};
+use look::{Look, Shelf};
 
 /// Quake's units in one metre.
 pub const UNITS: f64 = 32.0;
@@ -48,6 +53,23 @@ type Plane = (DVec3, f64);
 struct RawBrush {
     planes: Vec<Plane>,
     stuff: Stuff,
+    /// How its sides look, as far as the player sees them.
+    sides: Vec<RawSide>,
+    /// The picture it names, for a brush with no side the player sees.
+    named: Option<Rc<str>>,
+}
+
+/// The picture on a side of a brush: at a place `p` in the game's units,
+/// `u.0 · p + u.1` is how far across it is, and `v` how far down.
+#[derive(Debug, Clone)]
+struct RawSide {
+    /// The game's name for the look.
+    shader: Rc<str>,
+    normal: DVec3,
+    u: Plane,
+    v: Plane,
+    /// How much of the side is seen, in square units.
+    area: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +77,8 @@ struct RawPatch {
     width: usize,
     points: Vec<DVec3>,
     stuff: Stuff,
+    /// The look, and where on its picture each point is.
+    look: Option<(Rc<str>, Vec<[f64; 2]>)>,
 }
 
 /// The shapes of the world or of one gadget.
@@ -125,6 +149,8 @@ pub struct Imported {
     pub level: Level,
     /// What was left out or changed, in short sentences.
     pub notes: Vec<String>,
+    /// The pictures of its materials, to save beside it.
+    pub pictures: BTreeMap<String, Vec<u8>>,
 }
 
 fn kind(path: &Path) -> String {
@@ -176,7 +202,7 @@ pub fn import(path: &Path, name: Option<&str>) -> Result<Imported> {
             let bytes = read()?;
             from_map(&String::from_utf8_lossy(&bytes), &stem(path))
         }
-        "bsp" => from_bsp(&read()?, &stem(path)),
+        "bsp" => dressed(&read()?, &stem(path), path),
         "pk3" => {
             let names = levels_in(path)?;
             let name = match (name, &names[..]) {
@@ -198,7 +224,7 @@ pub fn import(path: &Path, name: Option<&str>) -> Result<Imported> {
                     format!("no level is named {name:?}: it has {}", names.join(", "))
                 })?
                 .to_string();
-            from_bsp(&zip.read(&file)?, &name)
+            dressed(&zip.read(&file)?, &name, path)
         }
         _ => bail!(
             "{} is not a .map, .bsp or .pk3 file of Quake III Arena",
@@ -208,14 +234,52 @@ pub fn import(path: &Path, name: Option<&str>) -> Result<Imported> {
     .with_context(|| format!("reading {}", path.display()))
 }
 
-/// Reads a finished level.
+/// Reads a finished level, without how its surfaces look.
 pub fn from_bsp(bytes: &[u8], name: &str) -> Result<Imported> {
-    convert(&bsp::read(bytes)?, name)
+    convert(&bsp::read(bytes)?, name, &Looks::new())
 }
+
+/// Reads a finished level, with the looks of its surfaces from the `.pk3`
+/// files beside it.
+fn dressed(bytes: &[u8], name: &str, path: &Path) -> Result<Imported> {
+    let raw = bsp::read(bytes)?;
+    let mut shelf = Shelf::near(path);
+    let names: BTreeSet<&Rc<str>> = raw
+        .models
+        .iter()
+        .flat_map(|m| {
+            let sides = m.brushes.iter().flat_map(|b| &b.sides).map(|s| &s.shader);
+            let sheets = m.patches.iter().filter_map(|p| Some(&p.look.as_ref()?.0));
+            let named = m.brushes.iter().filter(|b| b.sides.is_empty());
+            sides
+                .chain(sheets)
+                .chain(named.filter_map(|b| b.named.as_ref()))
+        })
+        .collect();
+    let looks = names
+        .into_iter()
+        .filter_map(|n| Some((n.clone(), shelf.look(n)?)))
+        .collect();
+    let mut got = convert(&raw, name, &looks)?;
+    let used: BTreeSet<&str> = got
+        .level
+        .materials
+        .iter()
+        .flat_map(|m| m.images())
+        .collect();
+    shelf
+        .pictures
+        .retain(|name, _| used.contains(name.as_str()));
+    got.pictures = shelf.pictures;
+    Ok(got)
+}
+
+/// The looks of a level's surfaces, by the game's names.
+type Looks = HashMap<Rc<str>, Look>;
 
 /// Reads the editor's file.
 pub fn from_map(text: &str, name: &str) -> Result<Imported> {
-    convert(&map::read(text)?, name)
+    convert(&map::read(text)?, name, &Looks::new())
 }
 
 /// From Quake's units and axes to ours.
@@ -269,8 +333,135 @@ impl Names {
     }
 }
 
+/// Rounded, for short numbers in the file, and without the -0 of some.
+fn short(v: f64, parts: f64) -> f32 {
+    ((v * parts).round() / parts + 0.0) as f32
+}
+
+/// The looks of a brush's sides, for a piece at `at` made from the brush
+/// moved by `by`.
+fn skins(brush: &RawBrush, by: DVec3, at: [f32; 3], looks: &Looks) -> Vec<Skin> {
+    let mut out = Vec::new();
+    let mut most: Vec<(&str, f64)> = Vec::new();
+    let [x, y, z] = at.map(f64::from);
+    // Our place in the game's units.
+    let from = DVec3::new(x, -z, y) * UNITS - by;
+    for s in &brush.sides {
+        let Some(look) = looks.get(&s.shader) else {
+            continue;
+        };
+        let name = look.material.name.as_str();
+        match most.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, area)) => *area += s.area,
+            None => most.push((name, s.area)),
+        }
+        let axis = |(along, start): Plane, scale: f64| {
+            let g = along * UNITS * scale;
+            // Whole pictures make no difference.
+            let d = ((along.dot(from) + start) * scale).rem_euclid(1.0);
+            Some([g.x, g.z, -g.y, d].map(|v| short(v, 1e5)))
+        };
+        let n = s.normal;
+        out.push(Skin {
+            material: name.to_string(),
+            to: Some([n.x, n.z, -n.y].map(|v| short(v, 1e4))),
+            u: axis(s.u, look.scale[0]),
+            v: axis(s.v, look.scale[1]),
+        });
+    }
+    // The sides nobody sees in the game look like most of the others. But a
+    // flame is only one side of its brush.
+    let bare = brush.stuff == Stuff::Is(Role::Deco)
+        || brush.sides.iter().any(|s| {
+            let look = looks.get(&s.shader);
+            look.is_some_and(|l| l.material.see != See::Solid)
+        });
+    if let Some((name, _)) = most.iter().max_by(|a, b| a.1.total_cmp(&b.1)) {
+        out.push(Skin {
+            material: if bare {
+                String::new()
+            } else {
+                name.to_string()
+            },
+            ..Skin::default()
+        });
+    }
+    if brush.sides.is_empty()
+        && brush.stuff == Stuff::Is(Role::Solid)
+        && let Some(look) = brush.named.as_ref().and_then(|n| looks.get(n))
+        && look.material.see == See::Solid
+    {
+        out.push(Skin {
+            material: look.material.name.clone(),
+            ..Skin::default()
+        });
+    }
+    out
+}
+
+/// Gives solids without a material that of the piece they touch most. They
+/// hold up models and curves, and the game never shows them.
+fn borrow(level: &mut Level, looks: &Looks) {
+    let shown = |r: Role| r.collides() && !matches!(r, Role::Danger | Role::Blocker);
+    let calm: BTreeSet<&str> = looks
+        .values()
+        .map(|l| &l.material)
+        .filter(|m| m.see == See::Solid && m.glow == 0.0)
+        .map(|m| m.name.as_str())
+        .collect();
+    let lenders: Vec<(Aabb, &str)> = level
+        .pieces
+        .iter()
+        .filter(|p| p.role().is_some_and(shown))
+        .filter_map(|p| {
+            let name = match p {
+                Piece::Curve(c) => c.material.as_str(),
+                _ => p.skins().last()?.material.as_str(),
+            };
+            Some((piece_bounds(level, p)?, *calm.get(name)?))
+        })
+        .collect();
+    let borrowed: Vec<(usize, String)> = level
+        .pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| matches!(p, Piece::Block(_) | Piece::Brush(_)) && p.skins().is_empty())
+        .filter(|(_, p)| p.role().is_some_and(shown))
+        .filter_map(|(i, p)| {
+            let b = piece_bounds(level, p)?;
+            let near = |a: &Aabb| {
+                let gap = (a.min - b.max).max(b.min - a.max).max(Vec3::ZERO);
+                let reach = Vec3::splat(0.05);
+                let touch = Aabb::new(b.min - reach, b.max + reach).intersection(a);
+                let shared = if touch.is_empty() {
+                    0.0
+                } else {
+                    touch.volume()
+                };
+                // The closest, then the one it shares most room with.
+                (gap.length() * 20.0).round() * 1e3 - shared
+            };
+            let best = lenders
+                .iter()
+                .min_by(|a, b| near(&a.0).total_cmp(&near(&b.0)))?;
+            Some((i, best.1.to_string()))
+        })
+        .collect();
+    for (i, material) in borrowed {
+        let skin = Skin {
+            material,
+            ..Skin::default()
+        };
+        match &mut level.pieces[i] {
+            Piece::Block(b) => b.skins.push(skin),
+            Piece::Brush(b) => b.skins.push(skin),
+            _ => {}
+        }
+    }
+}
+
 /// A brush as one of our pieces: a block when it is a plain box.
-fn solid(names: &mut Names, brush: &RawBrush, by: DVec3) -> Option<Piece> {
+fn solid(names: &mut Names, brush: &RawBrush, by: DVec3, looks: &Looks) -> Option<Piece> {
     let Stuff::Is(role) = brush.stuff else {
         return None;
     };
@@ -294,6 +485,7 @@ fn solid(names: &mut Names, brush: &RawBrush, by: DVec3) -> Option<Piece> {
         Role::Floor => "floor",
         Role::Solid => "solid",
         Role::Blocker => "clip",
+        Role::Deco => "deco",
         other => other.name(),
     };
     let name = names.next(base);
@@ -303,22 +495,27 @@ fn solid(names: &mut Names, brush: &RawBrush, by: DVec3) -> Option<Piece> {
             .faces
             .iter()
             .all(|f| f.normal.abs().max_element() > 0.999_99);
+    let at = [c.x, b.min.y, c.z].map(tidy);
+    let skins = skins(brush, by, at, looks);
+    if role == Role::Deco && skins.is_empty() {
+        return None;
+    }
     if boxy {
         return Some(Piece::Block(Block {
             name,
-            x: tidy(c.x),
-            y: tidy(b.min.y),
-            z: tidy(c.z),
+            x: at[0],
+            y: at[1],
+            z: at[2],
             w: tidy(size.x),
             h: tidy(size.y),
             d: tidy(size.z),
             role,
+            skins,
         }));
     }
     if hull.corners.len() > 128 {
         return None;
     }
-    let at = Vec3::new(c.x, b.min.y, c.z).to_array().map(tidy);
     Some(Piece::Brush(Brush {
         name,
         x: at[0],
@@ -330,6 +527,7 @@ fn solid(names: &mut Names, brush: &RawBrush, by: DVec3) -> Option<Piece> {
             .map(|p| (*p - Vec3::from(at)).to_array().map(tidy))
             .collect(),
         role,
+        skins,
     }))
 }
 
@@ -338,7 +536,7 @@ fn tidy(v: f32) -> f32 {
     ((v as f64 * 1e4).round() / 1e4) as f32
 }
 
-fn curve(names: &mut Names, patch: &RawPatch, by: DVec3) -> Option<Piece> {
+fn curve(names: &mut Names, patch: &RawPatch, by: DVec3, looks: &Looks) -> Option<Piece> {
     let Stuff::Is(role) = patch.stuff else {
         return None;
     };
@@ -347,6 +545,14 @@ fn curve(names: &mut Names, patch: &RawPatch, by: DVec3) -> Option<Piece> {
     let at = Vec3::new(b.center().x, b.min.y, b.center().z)
         .to_array()
         .map(tidy);
+    let (mut material, mut uv) = (String::new(), Vec::new());
+    if let Some((shader, st)) = &patch.look
+        && let Some(look) = looks.get(shader)
+    {
+        material = look.material.name.clone();
+        let place = |at: &[f64; 2]| [0, 1].map(|k| short(at[k] * look.scale[k], 1e4));
+        uv = st.iter().map(place).collect();
+    }
     let c = Curve {
         name: String::new(),
         x: at[0],
@@ -359,6 +565,8 @@ fn curve(names: &mut Names, patch: &RawPatch, by: DVec3) -> Option<Piece> {
             .collect(),
         thick: 0.06,
         role,
+        material,
+        uv,
     };
     if crate::hull::curve_hulls(&c).is_empty() {
         return None;
@@ -441,7 +649,7 @@ fn spawns_player(class: &str) -> bool {
             && (class.ends_with("player") || class.ends_with("spawn")))
 }
 
-fn convert(raw: &Raw, name: &str) -> Result<Imported> {
+fn convert(raw: &Raw, name: &str, looks: &Looks) -> Result<Imported> {
     let world = raw.entities.first().context("the file has no world")?;
     let mut names = Names::default();
     let mut left_out: BTreeMap<&str, usize> = BTreeMap::new();
@@ -454,9 +662,15 @@ fn convert(raw: &Raw, name: &str) -> Result<Imported> {
     }
 
     let shapes = |names: &mut Names, model: &Model, by: DVec3, level: &mut Level| {
-        let solids = model.brushes.iter().filter_map(|b| solid(names, b, by));
+        let solids = model
+            .brushes
+            .iter()
+            .filter_map(|b| solid(names, b, by, looks));
         level.pieces.extend(solids);
-        let curves = model.patches.iter().filter_map(|p| curve(names, p, by));
+        let curves = model
+            .patches
+            .iter()
+            .filter_map(|p| curve(names, p, by, looks));
         level.pieces.extend(curves);
     };
     if let Some(model) = raw.models.first() {
@@ -570,6 +784,7 @@ fn convert(raw: &Raw, name: &str) -> Result<Imported> {
                         h: tidy(size.y),
                         d: tidy(size.z),
                         role: Role::Danger,
+                        skins: Vec::new(),
                     }));
                 }
             }
@@ -682,13 +897,27 @@ fn convert(raw: &Raw, name: &str) -> Result<Imported> {
         level.pieces.push(Piece::Marker(m));
     }
     level.floors = floors(heights);
+    borrow(&mut level, looks);
+    let used: BTreeSet<&str> = level.pieces.iter().flat_map(|p| p.materials()).collect();
+    let mut materials: Vec<_> = looks
+        .values()
+        .map(|l| &l.material)
+        .filter(|m| used.contains(m.name.as_str()))
+        .cloned()
+        .collect();
+    materials.sort_by(|a, b| a.name.cmp(&b.name));
+    level.materials = materials;
     level.validate()?;
 
     let mut notes = Vec::new();
     for (what, n) in left_out {
         notes.push(format!("Left out {n} {what}."));
     }
-    Ok(Imported { level, notes })
+    Ok(Imported {
+        level,
+        notes,
+        pictures: BTreeMap::new(),
+    })
 }
 
 /// How high a jump pad can throw the feet before the head meets a ceiling.

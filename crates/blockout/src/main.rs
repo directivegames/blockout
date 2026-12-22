@@ -45,6 +45,7 @@ program, such as blockout-cli or an AI agent, changes it.
       --play                 show play mode, from the start marker
       --third-person         show play mode from behind the player
       --flat                 show play mode without the realistic light
+      --no-materials         show the plain colours of roles
       --theme <name>         its theme, such as \"GitHub Dark\" (default GitHub Light)
   -V, --version            print the version
   --update                 install the latest release, if newer, and exit
@@ -101,6 +102,7 @@ fn run(args: Vec<String>) -> Result<()> {
             "--floor" => shot.floor = Some(value()?),
             "--play" => shot.play = true,
             "--flat" => (shot.play, shot.flat) = (true, true),
+            "--no-materials" => shot.no_materials = true,
             "--third-person" => (shot.play, shot.third_person) = (true, true),
             "--theme" => {
                 let name = value()?;
@@ -132,6 +134,7 @@ struct Shot {
     play: bool,
     third_person: bool,
     flat: bool,
+    no_materials: bool,
     theme: Option<&'static egui_theme::Theme>,
 }
 
@@ -188,6 +191,7 @@ fn screenshot(file: Option<PathBuf>, shot: &Shot, out: &std::path::Path) -> Resu
     // Its numbers would make every image different.
     frame.s.settings.show_fps = false;
     frame.s.settings.realistic = !shot.flat;
+    frame.s.settings.materials = !shot.no_materials;
     if let Some(theme) = shot.theme {
         let themes = egui_theme::Themes::default().picking(&theme.name, theme.dark);
         egui_theme::apply(&themes, &frame.ctx);

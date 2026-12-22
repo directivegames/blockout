@@ -14,12 +14,30 @@ struct Globals {
 
 @group(0) @binding(0) var<uniform> g: Globals;
 
+// The material of a surface.
+struct Material {
+    // The last is how much it covers of what is behind it.
+    color: vec4<f32>,
+    // Roughness, metalness, glow, and 1 when the glow has its own picture.
+    light: vec4<f32>,
+    // How far the picture moves in a second, and the picture of the glow.
+    scroll: vec4<f32>,
+    // x: 1 when the see-through channel says where it shines. y: what can
+    // be seen through: 0 nothing, 1 holes, 2 all, 3 only light.
+    see: vec4<f32>,
+};
+@group(2) @binding(0) var<uniform> m: Material;
+@group(2) @binding(1) var picture: texture_2d<f32>;
+@group(2) @binding(2) var glow_picture: texture_2d<f32>;
+@group(2) @binding(3) var picture_sampler: sampler;
+
 struct VertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     // 1: draw the grid on it; 0: plain.
     @location(3) grid: f32,
+    @location(5) uv: vec2<f32>,
 };
 
 struct VertexOut {
@@ -28,6 +46,7 @@ struct VertexOut {
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
     @location(3) grid: f32,
+    @location(4) uv: vec2<f32>,
 };
 
 fn transform(v: VertexIn) -> VertexOut {
@@ -37,6 +56,7 @@ fn transform(v: VertexIn) -> VertexOut {
     out.normal = v.normal;
     out.color = v.color;
     out.grid = v.grid;
+    out.uv = v.uv;
     return out;
 }
 
@@ -66,6 +86,34 @@ fn grid_line(coord: vec2<f32>, spacing: f32) -> f32 {
     return line * crowd;
 }
 
+fn light(n: vec3<f32>) -> vec3<f32> {
+    let sun = max(dot(n, g.sun.xyz), 0.0);
+    let sky = mix(vec3<f32>(0.55, 0.52, 0.50), vec3<f32>(1.0, 1.0, 1.05), n.y * 0.5 + 0.5);
+    return 0.62 * sky + 0.55 * sun * vec3<f32>(1.0, 0.97, 0.9);
+}
+
+fn fog(world: vec3<f32>) -> f32 {
+    return smoothstep(120.0, 600.0, length(world - g.eye.xyz));
+}
+
+// Faces with a material. Colours are already weighted by how much they
+// cover, so light alone can be added.
+@fragment
+fn fs_picture(in: VertexOut) -> @location(0) vec4<f32> {
+    let p = textureSample(picture, picture_sampler, in.uv);
+    let shine = textureSample(glow_picture, picture_sampler, in.uv).rgb;
+    if m.see.y == 1.0 && p.a < 0.5 { discard; }
+    let far = fog(in.world);
+    let base = p.rgb * m.color.rgb * in.color.rgb;
+    if m.see.y == 3.0 {
+        return vec4<f32>(base * (1.0 - far), 0.0);
+    }
+    let glow = select(base, shine, m.light.w == 1.0) * m.light.z;
+    let color = mix(base * light(normalize(in.normal)) + glow, g.background.rgb, far);
+    let cover = select(1.0, p.a * m.color.a, m.see.y == 2.0);
+    return vec4<f32>(color * cover, cover);
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
@@ -80,14 +128,10 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let major = grid_line(uv, 1.0);
     let minor = grid_line(uv, 0.25);
 
-    let sun = max(dot(n, g.sun.xyz), 0.0);
-    let sky = mix(vec3<f32>(0.55, 0.52, 0.50), vec3<f32>(1.0, 1.0, 1.05), n.y * 0.5 + 0.5);
-    var color = in.color.rgb * (0.62 * sky + 0.55 * sun * vec3<f32>(1.0, 0.97, 0.9));
+    var color = in.color.rgb * light(n);
     color = color * (1.0 - in.grid * (0.32 * major + 0.12 * minor * (1.0 - major)));
 
-    let dist = length(in.world - g.eye.xyz);
-    let fog = smoothstep(120.0, 600.0, dist);
-    color = mix(color, g.background.rgb, fog);
+    color = mix(color, g.background.rgb, fog(in.world));
     return vec4<f32>(color, in.color.a);
 }
 

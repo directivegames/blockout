@@ -326,9 +326,11 @@ fn piece_checks(level: &Level, built: &Built, out: &mut Vec<Problem>) {
 
     // Floating pieces: a block, ramp, stairs or pillar that does not start at
     // the ground (y = 0) and touches nothing, neither under it nor beside it.
+    // Decoration may hang in the air, and holds nothing.
     let bounds: Vec<(usize, Aabb)> = built
         .solids
         .iter()
+        .filter(|s| s.role != Role::Deco)
         .map(|s| (s.piece, s.shape.bounds()))
         .collect();
     let lowest = bounds
@@ -339,7 +341,8 @@ fn piece_checks(level: &Level, built: &Built, out: &mut Vec<Problem>) {
         if !matches!(
             piece,
             Piece::Block(_) | Piece::Ramp(_) | Piece::Stairs(_) | Piece::Pillar(_)
-        ) {
+        ) || piece.role() == Some(Role::Deco)
+        {
             continue;
         }
         let Some(pos) = piece.position() else {
@@ -387,8 +390,9 @@ fn piece_checks(level: &Level, built: &Built, out: &mut Vec<Problem>) {
         .iter()
         .filter(|s| !matches!(s.part, Part::Floor | Part::Wall(_) | Part::Ceiling))
         // Free-form solids are made to fit together at angles, which their
-        // boxes do not show. Water is there to be in the way of things.
-        .filter(|s| !matches!(s.shape, Shape::Hull(_)) && s.role != Role::Water)
+        // boxes do not show. Water is there to be in the way of things, and
+        // decoration is not in the way.
+        .filter(|s| !matches!(s.shape, Shape::Hull(_)) && s.role.collides())
         .map(|s| (s.piece, s.shape.bounds()))
         .collect();
     let mut reported = std::collections::HashSet::new();

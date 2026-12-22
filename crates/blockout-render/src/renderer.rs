@@ -1,5 +1,8 @@
 //! The GPU side: pipelines, buffers, and drawing a frame.
 
+use std::time::Instant;
+
+use blockout_core::material::{Material, See};
 use glam::camera::rh::proj::directx as proj;
 use glam::camera::rh::view;
 use glam::{Mat4, Vec3};
@@ -7,6 +10,7 @@ use wgpu::util::DeviceExt as _;
 
 use crate::Camera;
 use crate::scene::{self, Geometry, Tris, VERTEX_ATTRIBUTES, Vertex};
+use crate::textures::Textures;
 
 pub const SAMPLE_COUNT: u32 = 4;
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -75,15 +79,25 @@ struct PbrTargets {
     picture_bg: wgpu::BindGroup,
 }
 
+/// The pipelines for faces with a material.
+struct Skins {
+    solid: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+}
+
 /// The realistic light: shadow maps, a depth pass, an occlusion pass and
 /// the picture.
 struct Pbr {
     sun_depth: wgpu::RenderPipeline,
+    /// The same two for materials with holes.
+    sun_depth_holes: wgpu::RenderPipeline,
+    eye_depth_holes: wgpu::RenderPipeline,
     eye_depth: wgpu::RenderPipeline,
     occlusion: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
+    pictures: Skins,
     occlusion_layout: wgpu::BindGroupLayout,
     picture_layout: wgpu::BindGroupLayout,
     /// All the shadow maps, to read; and each one, to draw into.
@@ -131,11 +145,20 @@ fn upload_tris(device: &wgpu::Device, label: &str, t: &Tris) -> Option<GpuTris> 
     })
 }
 
+/// The faces of one material.
+struct GpuPicture {
+    /// Its place in [`Textures::groups`].
+    material: usize,
+    see: See,
+    tris: GpuTris,
+}
+
 #[derive(Default)]
 struct GpuScene {
     solid: Option<GpuTris>,
     glass: Option<GpuTris>,
     overlay: Option<GpuTris>,
+    pictures: Vec<GpuPicture>,
     lines: Option<(wgpu::Buffer, u32)>,
 }
 
@@ -154,6 +177,9 @@ pub struct Renderer {
     pbr: Pbr,
     realistic: bool,
     figure: Option<Figure>,
+    pictures: Skins,
+    textures: Textures,
+    started: Instant,
 }
 
 struct PipelineSpec<'a> {
@@ -164,7 +190,7 @@ struct PipelineSpec<'a> {
     fs: &'a str,
     topology: wgpu::PrimitiveTopology,
     cull: Option<wgpu::Face>,
-    blend: bool,
+    blend: Option<wgpu::BlendState>,
     depth_write: bool,
 }
 
@@ -218,7 +244,7 @@ fn color_pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: s.blend.then_some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: s.blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -233,6 +259,7 @@ fn depth_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     vs: &str,
+    holes: bool,
     bias: wgpu::DepthBiasState,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -253,7 +280,12 @@ fn depth_pipeline(
             bias,
         }),
         multisample: Default::default(),
-        fragment: None,
+        fragment: holes.then(|| wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_holes"),
+            compilation_options: Default::default(),
+            targets: &[],
+        }),
         multiview_mask: None,
         cache: None,
     })
@@ -294,6 +326,7 @@ impl Pbr {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         globals: &wgpu::BindGroupLayout,
+        material: &wgpu::BindGroupLayout,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("realistic light"),
@@ -347,14 +380,27 @@ impl Pbr {
             })
         };
         let depth_only = layout(&[Some(globals)]);
-        let picture = layout(&[Some(globals), Some(&picture_layout)]);
+        let depth_holes = layout(&[Some(globals), None, Some(material)]);
+        let plain = layout(&[Some(globals), Some(&picture_layout)]);
+        let with_material = layout(&[Some(globals), Some(&picture_layout), Some(material)]);
+        // Faces the sun only grazes go a little away from it. Otherwise they
+        // shade the wall beside them, in teeth, at inside corners.
+        let bias = wgpu::DepthBiasState {
+            constant: 0,
+            slope_scale: 2.5,
+            clamp: 0.0,
+        };
         let make = |label, vs, fs, cull, blend, depth_write| {
             color_pipeline(
                 device,
                 format,
                 PipelineSpec {
                     shader: &shader,
-                    layout: &picture,
+                    layout: if fs == "fs_picture" {
+                        &with_material
+                    } else {
+                        &plain
+                    },
                     label,
                     vs,
                     fs,
@@ -406,37 +452,67 @@ impl Pbr {
             view_formats: &[],
         });
         Self {
-            // Faces the sun only grazes go a little away from it. Otherwise
-            // they shade the wall beside them, in teeth, at inside corners.
-            sun_depth: depth_pipeline(
+            sun_depth: depth_pipeline(device, &shader, &depth_only, "vs_sun_depth", false, bias),
+            sun_depth_holes: depth_pipeline(
                 device,
                 &shader,
-                &depth_only,
-                "vs_sun_depth",
-                wgpu::DepthBiasState {
-                    constant: 0,
-                    slope_scale: 2.5,
-                    clamp: 0.0,
-                },
+                &depth_holes,
+                "vs_sun_holes",
+                true,
+                bias,
+            ),
+            eye_depth_holes: depth_pipeline(
+                device,
+                &shader,
+                &depth_holes,
+                "vs_eye_holes",
+                true,
+                Default::default(),
             ),
             eye_depth: depth_pipeline(
                 device,
                 &shader,
                 &depth_only,
                 "vs_eye_depth",
+                false,
                 Default::default(),
             ),
             occlusion,
-            sky: make("sky", FULL, "fs_sky", None, false, false),
+            sky: make("sky", FULL, "fs_sky", None, None, false),
             solid: make(
                 "realistic solid",
                 "vs_pbr",
                 "fs_pbr",
                 Some(wgpu::Face::Back),
-                false,
+                None,
                 true,
             ),
-            glass: make("realistic glass", "vs_pbr", "fs_pbr", None, true, false),
+            glass: make(
+                "realistic glass",
+                "vs_pbr",
+                "fs_pbr",
+                None,
+                Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
+            ),
+            pictures: Skins {
+                solid: make(
+                    "realistic pictures",
+                    "vs_pbr",
+                    "fs_picture",
+                    Some(wgpu::Face::Back),
+                    None,
+                    true,
+                ),
+                glass: make(
+                    "realistic see-through pictures",
+                    "vs_pbr",
+                    "fs_picture",
+                    None,
+                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    false,
+                ),
+            },
             occlusion_layout,
             picture_layout,
             shadow_maps: shadows.create_view(&wgpu::TextureViewDescriptor {
@@ -520,7 +596,8 @@ fn sun_view_proj(camera: &Camera, sun: Vec3, reach: f32) -> Mat4 {
 impl Renderer {
     /// A renderer drawing into textures of `format`, which should be an sRGB
     /// format: the shader writes linear colour.
-    pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+        let textures = Textures::new(device, queue);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("blockout shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
@@ -543,6 +620,11 @@ impl Renderer {
             bind_group_layouts: &[Some(&globals_layout)],
             immediate_size: 0,
         });
+        let with_material = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("blockout pictures"),
+            bind_group_layouts: &[Some(&globals_layout), None, Some(&textures.layout)],
+            immediate_size: 0,
+        });
         let make = |s: PipelineSpec| color_pipeline(device, format, s);
         let solid = make(PipelineSpec {
             shader: &shader,
@@ -552,7 +634,7 @@ impl Renderer {
             fs: "fs_main",
             topology: TRIANGLES,
             cull: Some(wgpu::Face::Back),
-            blend: false,
+            blend: None,
             depth_write: true,
         });
         let glass = make(PipelineSpec {
@@ -563,9 +645,33 @@ impl Renderer {
             fs: "fs_main",
             topology: TRIANGLES,
             cull: None,
-            blend: true,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             depth_write: false,
         });
+        let pictures = Skins {
+            solid: make(PipelineSpec {
+                shader: &shader,
+                layout: &with_material,
+                label: "pictures",
+                vs: "vs_main",
+                fs: "fs_picture",
+                topology: TRIANGLES,
+                cull: Some(wgpu::Face::Back),
+                blend: None,
+                depth_write: true,
+            }),
+            glass: make(PipelineSpec {
+                shader: &shader,
+                layout: &with_material,
+                label: "see-through pictures",
+                vs: "vs_main",
+                fs: "fs_picture",
+                topology: TRIANGLES,
+                cull: None,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                depth_write: false,
+            }),
+        };
         let overlay = make(PipelineSpec {
             shader: &shader,
             layout: &layout,
@@ -574,7 +680,7 @@ impl Renderer {
             fs: "fs_flat",
             topology: TRIANGLES,
             cull: None,
-            blend: true,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             depth_write: false,
         });
         let lines = make(PipelineSpec {
@@ -585,7 +691,7 @@ impl Renderer {
             fs: "fs_flat",
             topology: wgpu::PrimitiveTopology::LineList,
             cull: None,
-            blend: true,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             depth_write: false,
         });
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -613,7 +719,10 @@ impl Renderer {
             targets: None,
             scene: GpuScene::default(),
             sky: Backdrop::default().sky,
-            pbr: Pbr::new(device, format, &globals_layout),
+            pbr: Pbr::new(device, format, &globals_layout, &textures.layout),
+            pictures,
+            textures,
+            started: Instant::now(),
             realistic: false,
             figure: None,
         }
@@ -624,13 +733,17 @@ impl Renderer {
     pub fn set_scene(
         &mut self,
         device: &wgpu::Device,
-        _queue: &wgpu::Queue,
+        queue: &wgpu::Queue,
         input: &crate::SceneInput,
     ) {
         self.sky = input.backdrop.sky;
         self.realistic = input.realistic;
         let geo = scene::build(input);
-        self.upload(device, &geo);
+        if let Some(from) = input.pictures {
+            let materials = &input.level.materials;
+            self.textures.set(device, queue, materials, from);
+        }
+        self.upload(device, &geo, &input.level.materials);
     }
 
     /// The lifts and the mannequin for the next frame, or none. They move
@@ -676,11 +789,22 @@ impl Renderer {
         }
     }
 
-    fn upload(&mut self, device: &wgpu::Device, g: &Geometry) {
+    fn upload(&mut self, device: &wgpu::Device, g: &Geometry, materials: &[Material]) {
         self.scene = GpuScene {
             solid: upload_tris(device, "solid", &g.solid),
             glass: upload_tris(device, "glass", &g.glass),
             overlay: upload_tris(device, "overlay", &g.overlay),
+            pictures: g
+                .pictures
+                .iter()
+                .filter_map(|(m, t)| {
+                    Some(GpuPicture {
+                        material: *m,
+                        see: materials[*m].see,
+                        tris: upload_tris(device, "pictures", t)?,
+                    })
+                })
+                .collect(),
             lines: (!g.lines.is_empty()).then(|| {
                 (
                     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -753,7 +877,8 @@ impl Renderer {
                 SHADOW_SIZE as f32,
                 2.0 * SHADOW_DEPTH,
                 h * 0.5 / (camera.fov_y * 0.5).tan(),
-                0.0,
+                // Starts again every hour, to stay exact.
+                (self.started.elapsed().as_secs_f64() % 3600.0) as f32,
             ],
         };
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&globals));
@@ -800,16 +925,27 @@ impl Renderer {
             pass.draw_indexed(0..t.count, 0, 0..1);
         };
         let (mut solid, mut glass) = (&self.solid, &self.glass);
+        let mut pictures = &self.pictures;
         if self.realistic
             && let Some(t) = &self.pbr.targets
         {
             (solid, glass) = (&self.pbr.solid, &self.pbr.glass);
+            pictures = &self.pbr.pictures;
             pass.set_bind_group(1, &t.picture_bg, &[]);
             pass.set_pipeline(&self.pbr.sky);
             pass.draw(0..3, 0..1);
         }
         if let Some(t) = &self.scene.solid {
             draw(&mut pass, solid, t);
+        }
+        let (through, opaque): (Vec<_>, Vec<_>) = self
+            .scene
+            .pictures
+            .iter()
+            .partition(|p| matches!(p.see, See::Blend | See::Add));
+        for p in opaque {
+            pass.set_bind_group(2, &self.textures.groups[p.material], &[]);
+            draw(&mut pass, &pictures.solid, &p.tris);
         }
         if let Some(f) = &self.figure {
             pass.set_pipeline(solid);
@@ -822,6 +958,10 @@ impl Renderer {
         }
         if let Some(t) = &self.scene.glass {
             draw(&mut pass, glass, t);
+        }
+        for p in through {
+            pass.set_bind_group(2, &self.textures.groups[p.material], &[]);
+            draw(&mut pass, &pictures.glass, &p.tris);
         }
         if let Some(t) = &self.scene.overlay {
             draw(&mut pass, &self.overlay, t);
@@ -863,8 +1003,26 @@ impl Renderer {
                 pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..t.count, 0, instance.clone());
             }
+            // Only what has holes needs its picture here.
+            let holes = |p: &&GpuPicture| p.see == See::Cutout;
+            let all = &self.scene.pictures;
+            for p in all.iter().filter(|p| p.see == See::Solid) {
+                p.tris.draw(&mut pass, instance.clone());
+            }
             if let Some(f) = &self.figure {
-                f.draw(&mut pass, if from_eye { f.seen } else { f.count }, instance);
+                f.draw(
+                    &mut pass,
+                    if from_eye { f.seen } else { f.count },
+                    instance.clone(),
+                );
+            }
+            pass.set_pipeline(match from_eye {
+                true => &self.pbr.eye_depth_holes,
+                false => &self.pbr.sun_depth_holes,
+            });
+            for p in all.iter().filter(holes) {
+                pass.set_bind_group(2, &self.textures.groups[p.material], &[]);
+                p.tris.draw(&mut pass, instance.clone());
             }
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -885,6 +1043,14 @@ impl Renderer {
         pass.set_bind_group(0, &self.globals_bg, &[]);
         pass.set_bind_group(1, &targets.occlusion_bg, &[]);
         pass.draw(0..3, 0..1);
+    }
+}
+
+impl GpuTris {
+    fn draw(&self, pass: &mut wgpu::RenderPass, instance: std::ops::Range<u32>) {
+        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..self.count, 0, instance);
     }
 }
 
@@ -920,7 +1086,7 @@ mod tests {
     fn globals_match_the_shader_layout() {
         // Six mat4 and eight vec4.
         assert_eq!(std::mem::size_of::<super::Globals>(), 6 * 64 + 8 * 16);
-        assert_eq!(std::mem::size_of::<super::Vertex>(), 56);
+        assert_eq!(std::mem::size_of::<super::Vertex>(), 64);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use blockout_core::{EXTENSION, quake};
+use blockout_core::{EXTENSION, Pictures, quake};
 
 /// Reads `from` (a file, or a folder of `.pk3` files). `level` picks one
 /// level by name. `out` is a file for one level, and a folder for several.
@@ -81,12 +81,18 @@ pub fn import(
             }
             Err(e) => return Err(e),
         };
+        let pictures = Pictures {
+            folder: None,
+            kept: got.pictures,
+        };
+        pictures.save(&got.level, &to, force)?;
         got.level.save(&to)?;
         let mut line = format!(
-            "Wrote {} ({}, {} pieces).",
+            "Wrote {} ({}, {} pieces, {} materials).",
             to.display(),
             got.level.name,
-            got.level.pieces.len()
+            got.level.pieces.len(),
+            got.level.materials.len()
         );
         for n in got.notes {
             line += " ";

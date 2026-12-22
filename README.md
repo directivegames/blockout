@@ -64,10 +64,11 @@ The window shows the level in 3D and from above, side by side. The tree on the l
 | Ctrl+B | build: check the level as it is now |
 | P, Shift+P | play from the start marker, or from where the 3D view looks |
 | F3 | show or hide the FPS counter |
+| F4 | turn materials on or off |
 | Alt or F10; Alt and a first letter | open the menus, or one of them (then arrow keys, Enter, Esc) |
 | F1 | all keys |
 
-While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, M to hide or show the map, L to turn the realistic light off or on, N to drop a note, Esc to go back to editing.
+While playing: WASD to move, the mouse to look, Space to jump, Shift to run, Ctrl to crouch, F to fly, V for a view from behind, M to hide or show the map, L to turn the realistic light off or on, F4 to turn materials off or on, N to drop a note, Esc to go back to editing.
 
 Playing shows the level in daylight: a sun with shadows, darker corners, and surfaces that take the light as real ones do. L goes back to the plain look, which draws faster. From behind you see a mannequin as tall as the level's player. It stands, walks, runs, crouches, jumps and lands as you do, and sets its feet on the steps it climbs.
 
@@ -95,6 +96,8 @@ The tree holds the level's floors, the highest first, with their pieces under th
 - Stairs drawn where there is a floor above reach up to it. Cut a hole in the upper floor over them with the Hole tool, so the player can get through.
 - The strip under the view from above shows all floors from the side. Click one to go to it.
 
+A level can have materials: pictures on its pieces, such as stone or metal. The Materials button on the toolbar (or F4) switches between them and the plain colours, and Blockout remembers it. Select a piece to pick another material for it. The pictures are in a `textures` folder beside the level file, so keep the two together. The view from above, lifts, and the `.glb` export stay in plain colours.
+
 "Cut plan at" on the toolbar hides what is above a height in the view from above, to see under a ledge or a bridge.
 
 ### Shapes, lifts, jump pads and teleporters
@@ -113,7 +116,7 @@ The checks know all of these: the route may take a lift, and a jump pad that thr
 
 File > Import Quake III level… turns a level of that game into a Blockout level, to walk through it, measure it and learn from it. It reads finished levels (`.bsp`), the level editor's files (`.map`), and the game's `.pk3` files, which hold many levels: pick one from the list. You can also drop such a file on the window. Blockout has none of the game's levels in it: you need your own copy of the game, where they are in `baseq3/pak0.pk3`.
 
-You get the solid shapes, curves, water, lava, jump pads, teleporters, lifts, the places where players appear, and the items by name, with a player as big and as fast as the game's (the "Arena shooter" preset). Pictures on the walls, lights, sounds and 3D models are left out, doors are left open, turning parts stand still, and swinging parts are gone.
+You get the solid shapes, curves, water, lava, jump pads, teleporters, lifts, the places where players appear, and the items by name, with a player as big and as fast as the game's (the "Arena shooter" preset). Finished levels bring their materials too: the pictures lie on the walls and floors as in the game, lamps and lava glow, and flames, grates and banners show. Saving the level puts the pictures beside it. They belong to the game, so do not share them. The game's lights, sky, sounds and 3D models are left out, doors are left open, turning parts stand still, and swinging parts are gone.
 
 These levels have many invisible walls, which smooth the way for the player. Blockout keeps them as blockers and hides them at first: View > Hide blockers shows them. The checks and the computer player find their way to nearly all items and spawns, but not to all: some need a trick, such as boarding a platform as it sweeps past.
 
@@ -131,7 +134,7 @@ When another program changes the open file (the command line, an AI agent, a tex
 | `edit <file> [commands.json \| --cmd '<json>'] [--dry-run]` | change it (see `schema` for the commands) and say what the checks think of the change |
 | `describe <file>` | the level in words: rooms, doors, what is where |
 | `check <file> [--json]` | the problems, numbered, and the route; fails (exit code 1) on errors |
-| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>] [--floor <name>]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it |
+| `render <file> --out a.png [--view plan\|top\|iso\|eye\|eye:<marker>\|camera:<marker>] [--floor <name>] [--no-materials]` | a picture; `plan` needs no graphics card, and `--floor` draws one floor of it |
 | `diff <old> <new> --out d.png` | what changed, drawn on the map |
 | `play <file> [--route r.json] [--out trail.png]` | a computer player runs the route with real physics; fails if it does not finish |
 | `play <file> --to <marker,marker\|all>` | one run from the start to each of these markers; fails if one is not reached |

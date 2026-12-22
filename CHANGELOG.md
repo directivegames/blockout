@@ -6,6 +6,8 @@ The release workflow fails if the section is missing.
 ## Unreleased
 
 - File > Import Quake III level… turns levels of Quake III Arena into Blockout levels: `.bsp`, `.map`, or one from a `.pk3`. You need your own copy of the game. `blockout-cli import` and AI agents can convert a whole folder at once.
+- Materials: pictures on the pieces of a level, with gloss, glow and see-through parts. Levels imported from Quake III Arena bring theirs. The Materials button on the toolbar (F4, also while playing) turns them on and off. `blockout-cli render --no-materials` leaves them out.
+- The trail of where you walked no longer shows after playing. View > Show play trails brings it back, and Blockout remembers it.
 - New pieces: free-form solids (Brush), curved sheets (Arch), lifts, jump pads and teleporters. They work in play mode, and the checks count them as ways to get somewhere.
 - Water, as a role: the player swims in it.
 - Spawn markers, for games where players appear in many places. After you die, play goes on at the next one.

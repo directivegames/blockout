@@ -60,6 +60,7 @@ fn main() {
             selected: &[],
             hide_ceilings: false,
             hide_blockers: false,
+            pictures: None,
             lines: &[],
             cells: None,
             show_markers: false,

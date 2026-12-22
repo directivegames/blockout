@@ -1,8 +1,12 @@
 //! Turns a level into vertices on the CPU: lit faces, see-through faces,
 //! flat overlays and lines. The renderer uploads them as they are.
 
+use std::collections::{BTreeMap, HashSet};
+
 use blockout_core::geom::{Aabb, Mesh, Part, Shape, piece_bounds, ride};
+use blockout_core::hull::curve_sheet;
 use blockout_core::level::{MarkerType, Piece, Role};
+use blockout_core::material::{by_name, dress};
 use glam::Vec3;
 
 use crate::{Line, SceneInput};
@@ -19,14 +23,17 @@ pub struct Vertex {
     pub grid: f32,
     /// Roughness, metalness and glow, for the realistic light.
     pub material: [f32; 3],
+    /// Where it is on the picture of its material, if it has one.
+    pub uv: [f32; 2],
 }
 
-pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
+pub const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
     0 => Float32x3,
     1 => Float32x3,
     2 => Float32x4,
     3 => Float32,
     4 => Float32x3,
+    5 => Float32x2,
 ];
 
 /// A plain, dull surface.
@@ -63,9 +70,19 @@ impl Tris {
                 color,
                 grid,
                 material,
+                uv: [0.0; 2],
             });
         }
         self.indices.extend(mesh.indices.iter().map(|i| base + i));
+    }
+
+    /// Faces with a picture. `tint` goes over it.
+    fn add_picture(&mut self, mesh: &Mesh, uv: &[[f32; 2]], tint: [f32; 4]) {
+        let from = self.vertices.len();
+        self.add_mesh(mesh, tint, 0.0, MATTE);
+        for (v, uv) in self.vertices[from..].iter_mut().zip(uv) {
+            v.uv = *uv;
+        }
     }
 
     fn add_shape(&mut self, shape: &Shape, color: [f32; 4], grid: f32) {
@@ -101,6 +118,7 @@ impl Tris {
                 color,
                 grid: 0.0,
                 material: MATTE,
+                uv: [0.0; 2],
             });
         }
         self.indices
@@ -115,6 +133,8 @@ pub struct Geometry {
     pub solid: Tris,
     /// Lit, see-through faces (blockers, the ground).
     pub glass: Tris,
+    /// Faces with a material, by its place in the level's list.
+    pub pictures: BTreeMap<usize, Tris>,
     /// Unlit, see-through faces drawn on top (reach tint, ribbons).
     pub overlay: Tris,
     /// Line segments, two vertices each.
@@ -130,6 +150,7 @@ impl Geometry {
                 color,
                 grid: 0.0,
                 material: MATTE,
+                uv: [0.0; 2],
             });
         }
     }
@@ -189,6 +210,13 @@ pub fn build(input: &SceneInput) -> Geometry {
     let selected = |piece: usize| input.selected.contains(&piece);
     let edge = [0.05, 0.05, 0.06, 0.55];
 
+    let names = match input.pictures {
+        Some(_) => by_name(level),
+        None => BTreeMap::new(),
+    };
+    // Curves with a material are drawn whole, not solid by solid.
+    let mut sheets = HashSet::new();
+
     for s in &input.built.solids {
         if input.hide_ceilings && s.part == Part::Ceiling {
             continue;
@@ -207,14 +235,46 @@ pub fn build(input: &SceneInput) -> Geometry {
         if s.role == Role::Blocker && hidden {
             continue;
         }
-        if s.role.see_through() {
-            g.glass.add_shape(&s.shape, rgba(c, 0.35), 1.0);
+        let light = input.built.light.contains(&s.piece);
+        let mut plain = |mesh: &Mesh| {
+            if s.role.see_through() || light {
+                g.glass.add_mesh(mesh, rgba(c, 0.35), 1.0, MATTE);
+            } else {
+                let m = material(s.role, s.part);
+                g.solid.add_mesh(mesh, rgba(c, 1.0), 1.0, m);
+            }
+        };
+        let tint = match selected(s.piece) {
+            true => rgba(mix([1.0; 3], HIGHLIGHT, 0.45), 1.0),
+            false => [1.0; 4],
+        };
+        let sheet = match &level.pieces[s.piece] {
+            Piece::Curve(c) => names.get(c.material.as_str()).map(|m| (c, *m)),
+            _ => None,
+        };
+        if let Some((c, m)) = sheet {
+            if sheets.insert(s.piece) {
+                let (mesh, uv) = curve_sheet(c, level.materials[m].size);
+                let tris = g.pictures.entry(m).or_default();
+                tris.add_picture(&mesh, &uv, tint);
+            }
+        } else if names.is_empty() {
+            let mut mesh = Mesh::default();
+            s.shape.mesh(&mut mesh);
+            plain(&mesh);
         } else {
-            let m = material(s.role, s.part);
-            g.solid.add_surface(&s.shape, rgba(c, 1.0), 1.0, m);
+            for d in dress(level, &names, s) {
+                match d.material {
+                    Some(m) => {
+                        let tris = g.pictures.entry(m).or_default();
+                        tris.add_picture(&d.mesh, &d.uv, tint);
+                    }
+                    None => plain(&d.mesh),
+                }
+            }
         }
         // In the realistic light, shading shows the edges.
-        if !input.realistic {
+        if !input.realistic && !light {
             for [a, b] in s.shape.edges() {
                 g.line(a, b, edge);
             }
@@ -373,6 +433,7 @@ pub fn build(input: &SceneInput) -> Geometry {
             color: rgba(input.backdrop.ground, 0.55),
             grid: 1.0,
             material: MATTE,
+            uv: [0.0; 2],
         });
     }
     g.glass

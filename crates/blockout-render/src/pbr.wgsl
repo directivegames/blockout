@@ -23,7 +23,7 @@ struct Globals {
     // x, y, width, height of the picture, in pixels.
     viewport: vec4<f32>,
     // x: texels across a shadow map. y: metres its depth covers.
-    // z: pixels a metre covers, one metre away.
+    // z: pixels a metre covers, one metre away. w: seconds.
     params: vec4<f32>,
 };
 
@@ -37,6 +37,23 @@ struct Globals {
 // For the occlusion pass.
 @group(1) @binding(4) var depth_map: texture_depth_2d;
 
+// The material of a surface.
+struct Material {
+    // The last is how much it covers of what is behind it.
+    color: vec4<f32>,
+    // Roughness, metalness, glow, and 1 when the glow has its own picture.
+    light: vec4<f32>,
+    // How far the picture moves in a second, and the picture of the glow.
+    scroll: vec4<f32>,
+    // x: 1 when the see-through channel says where it shines. y: what can
+    // be seen through: 0 nothing, 1 holes, 2 all, 3 only light.
+    see: vec4<f32>,
+};
+@group(2) @binding(0) var<uniform> m: Material;
+@group(2) @binding(1) var picture: texture_2d<f32>;
+@group(2) @binding(2) var glow_picture: texture_2d<f32>;
+@group(2) @binding(3) var picture_sampler: sampler;
+
 struct VertexIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
@@ -44,6 +61,7 @@ struct VertexIn {
     @location(3) grid: f32,
     // Roughness, metalness, glow.
     @location(4) material: vec3<f32>,
+    @location(5) uv: vec2<f32>,
 };
 
 struct VertexOut {
@@ -53,6 +71,7 @@ struct VertexOut {
     @location(2) color: vec4<f32>,
     @location(3) grid: f32,
     @location(4) material: vec3<f32>,
+    @location(5) uv: vec2<f32>,
 };
 
 @vertex
@@ -64,6 +83,7 @@ fn vs_pbr(v: VertexIn) -> VertexOut {
     out.color = v.color;
     out.grid = v.grid;
     out.material = v.material;
+    out.uv = v.uv;
     return out;
 }
 
@@ -78,6 +98,33 @@ fn vs_sun_depth(
 @vertex
 fn vs_eye_depth(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
     return g.view_proj * vec4<f32>(pos, 1.0);
+}
+
+// The same two, for materials with holes.
+struct HolesOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_sun_holes(
+    @location(0) pos: vec3<f32>,
+    @location(5) uv: vec2<f32>,
+    @builtin(instance_index) map: u32,
+) -> HolesOut {
+    return HolesOut(g.sun_view_proj[map] * vec4<f32>(pos, 1.0), uv);
+}
+
+@vertex
+fn vs_eye_holes(@location(0) pos: vec3<f32>, @location(5) uv: vec2<f32>) -> HolesOut {
+    return HolesOut(g.view_proj * vec4<f32>(pos, 1.0), uv);
+}
+
+@fragment
+fn fs_holes(in: HolesOut) {
+    if textureSample(picture, picture_sampler, in.uv + m.scroll.xy * g.params.w).a < 0.5 {
+        discard;
+    }
 }
 
 // One triangle that covers the picture, at the far end of the depth range.
@@ -308,8 +355,6 @@ fn grid_line(coord: vec2<f32>, spacing: f32) -> f32 {
 @fragment
 fn fs_pbr(in: VertexOut) -> @location(0) vec4<f32> {
     let n = normalize(in.normal);
-    let v = normalize(g.eye.xyz - in.world);
-    let l = g.sun.xyz;
     let a = abs(n);
     var uv = in.world.xz;
     if a.x >= a.y && a.x >= a.z {
@@ -326,7 +371,49 @@ fn fs_pbr(in: VertexOut) -> @location(0) vec4<f32> {
     var base = in.color.rgb * (1.0 + in.grid * 0.14 * blotch);
     base *= 1.0 - in.grid * (0.22 * major + 0.06 * minor * (1.0 - major));
     let rough = clamp(in.material.x + in.grid * 0.16 * blotch, 0.08, 1.0);
-    let metal = in.material.y;
+    let glow = in.color.rgb * in.material.z;
+    let color = shade(in.world, n, in.clip.xy, base, rough, in.material.y, glow);
+    return vec4<f32>(tone_map(color), in.color.a);
+}
+
+// How much the air hides of a point.
+fn haze(world: vec3<f32>) -> f32 {
+    let far = distance(world, g.eye.xyz);
+    return (1.0 - exp(-max(far - 25.0, 0.0) * 0.0035)) * 0.8;
+}
+
+// Faces with a material. Colours are already weighted by how much they
+// cover, so light alone can be added.
+@fragment
+fn fs_picture(in: VertexOut) -> @location(0) vec4<f32> {
+    let p = textureSample(picture, picture_sampler, in.uv + m.scroll.xy * g.params.w);
+    let shine = textureSample(glow_picture, picture_sampler, in.uv + m.scroll.zw * g.params.w).rgb;
+    if m.see.y == 1.0 && p.a < 0.5 { discard; }
+    let base = p.rgb * m.color.rgb * in.color.rgb;
+    if m.see.y == 3.0 {
+        return vec4<f32>(tone_map(base) * (1.0 - haze(in.world)), 0.0);
+    }
+    let rough = clamp(mix(m.light.x, 0.3, m.see.x * p.a), 0.08, 1.0);
+    let glow = select(base, shine * 1.5, m.light.w == 1.0) * m.light.z;
+    let color = shade(in.world, normalize(in.normal), in.clip.xy, min(base, vec3<f32>(0.9)),
+        rough, m.light.y, glow);
+    let cover = select(1.0, p.a * m.color.a, m.see.y == 2.0);
+    return vec4<f32>(tone_map(color) * cover, cover);
+}
+
+// The light that comes from a point on a surface to the eye. `at` is its
+// pixel.
+fn shade(
+    world: vec3<f32>,
+    n: vec3<f32>,
+    at: vec2<f32>,
+    base: vec3<f32>,
+    rough: f32,
+    metal: f32,
+    glow: vec3<f32>,
+) -> vec3<f32> {
+    let v = normalize(g.eye.xyz - world);
+    let l = g.sun.xyz;
     let f0 = mix(vec3<f32>(0.04), base, metal);
     let diffuse = base * (1.0 - metal);
 
@@ -344,13 +431,13 @@ fn fs_pbr(in: VertexOut) -> @location(0) vec4<f32> {
     let fres = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
     var sun = 0.0;
     if nl > 0.0 {
-        sun = sunlight(in.world, n, in.clip.xy);
+        sun = sunlight(world, n, at);
     }
     var color = (diffuse / PI * (1.0 - fres) * PI * 0.55 + dist * vis * fres) * SUN_COLOR * nl * sun;
 
     // The sky, by direction and by mirror direction. The second part is
     // Karis's fit of how much of it a rough surface sends back.
-    let open = occlusion(in.clip.xy);
+    let open = occlusion(at);
     let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
     let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
     let k = rough * c0 + c1;
@@ -361,10 +448,6 @@ fn fs_pbr(in: VertexOut) -> @location(0) vec4<f32> {
     // A face in shadow mostly mirrors walls, not the sky.
     let sees_sky = mix(0.35, 1.0, sun);
     color += (diffuse * sky_light(n) + shine * env * sees_sky) * open;
-    color += in.color.rgb * in.material.z;
-
-    let far = distance(in.world, g.eye.xyz);
-    let haze = 1.0 - exp(-max(far - 25.0, 0.0) * 0.0035);
-    color = mix(color, sky(normalize(vec3<f32>(-v.x, 0.02, -v.z))), haze * 0.8);
-    return vec4<f32>(tone_map(color), in.color.a);
+    color += glow;
+    return mix(color, sky(normalize(vec3<f32>(-v.x, 0.02, -v.z))), haze(world));
 }

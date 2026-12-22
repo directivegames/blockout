@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::floor::{Floor, Floors, round};
 use crate::level::{Level, Piece, Player, Preset};
+use crate::material::Material;
 
 /// One edit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -63,6 +64,12 @@ pub enum Command {
     },
     /// Take a floor off the list. Its pieces stay where they are.
     RemoveFloor { name: String },
+    /// Add a material, or replace the one of that name. Put it on a piece
+    /// with `set`: `{"skins": [{"material": "brick"}]}`, or on a curve with
+    /// `{"material": "brick"}`.
+    SetMaterial { material: Material },
+    /// Delete a material, and take it off every piece.
+    RemoveMaterial { name: String },
 }
 
 /// What a command changed, by piece name. Floors are not pieces, so adding
@@ -97,6 +104,8 @@ impl Command {
             Command::AddFloor { .. } => "Add floor".into(),
             Command::SetFloor { name, .. } => format!("Change floor {name}"),
             Command::RemoveFloor { name } => format!("Remove floor {name}"),
+            Command::SetMaterial { material } => format!("Change material {}", material.name),
+            Command::RemoveMaterial { name } => format!("Remove material {name}"),
         }
     }
 }
@@ -359,6 +368,25 @@ fn apply_inner(level: &mut Level, command: &Command) -> Result<Applied> {
                 bail!("{name} is the only floor: a level has at least one");
             }
             level.floors.remove(i);
+        }
+        Command::SetMaterial { material } => {
+            let same = |m: &&mut Material| m.name == material.name;
+            match level.materials.iter_mut().find(same) {
+                Some(m) => *m = material.clone(),
+                None => level.materials.push(material.clone()),
+            }
+        }
+        Command::RemoveMaterial { name } => {
+            let had = level.materials.len();
+            level.materials.retain(|m| m.name != *name);
+            if level.materials.len() == had {
+                bail!("no material is named {name:?}");
+            }
+            for p in &mut level.pieces {
+                if p.strip(name) {
+                    out.changed.push(p.name().to_string());
+                }
+            }
         }
     }
     Ok(out)

@@ -20,6 +20,10 @@ pub struct Settings {
     pub show_map: bool,
     /// Play with realistic light instead of the flat drawing look.
     pub realistic: bool,
+    /// Draw the materials of a level, not the colours of roles.
+    pub materials: bool,
+    /// Show where the player went in the last few plays, after playing.
+    pub show_trails: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +33,8 @@ impl Default for Settings {
             show_fps: true,
             show_map: true,
             realistic: true,
+            materials: true,
+            show_trails: false,
         }
     }
 }
@@ -74,6 +80,8 @@ mod tests {
             show_fps: false,
             show_map: false,
             realistic: false,
+            materials: false,
+            show_trails: true,
         };
         settings.save(&file).unwrap();
         assert_eq!(Settings::load(&file), settings);

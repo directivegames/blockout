@@ -2,12 +2,14 @@
 //! each with the piece it came from and its role. The renderer, the physics, the checks,
 //! the plan image and the export all read these shapes.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 
 use crate::hull::{Cover, Hull, curve_hulls};
 use crate::level::{Dir, Level, Piece, Role, Room};
+use crate::material::{by_name, only_light};
 
 /// Floor and ceiling slabs are this thick.
 pub const SLAB: f32 = 0.2;
@@ -471,6 +473,8 @@ pub struct Built {
     pub solids: Vec<Solid>,
     /// Around every shape and marker. Empty for an empty level.
     pub bounds: Option<Aabb>,
+    /// The pieces that are nothing but light, such as beams.
+    pub light: BTreeSet<usize>,
 }
 
 impl Built {
@@ -701,7 +705,19 @@ pub fn build(level: &Level) -> Built {
             grow(b);
         }
     }
-    Built { solids, bounds }
+    let names = by_name(level);
+    let light = level
+        .pieces
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| only_light(level, &names, p))
+        .map(|(i, _)| i)
+        .collect();
+    Built {
+        solids,
+        bounds,
+        light,
+    }
 }
 
 /// A room's floor, walls and ceiling before shared walls and openings are

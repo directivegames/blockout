@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use base64::Engine as _;
+use blockout_core::Pictures;
 use blockout_core::level::{Level, Preset};
 use serde_json::{Value, json};
 
@@ -162,6 +163,8 @@ impl Server {
                 r.labels = args["labels"].as_bool().unwrap_or(true);
                 r.checks = args["checks"].as_bool().unwrap_or(true);
                 r.blockers = args["blockers"].as_bool().unwrap_or(true);
+                let materials = args["materials"].as_bool().unwrap_or(true);
+                r.pictures = materials.then(|| Pictures::beside(&f));
                 if let Some(h) = args["highlight"].as_array() {
                     r.highlight = h
                         .iter()
@@ -287,6 +290,10 @@ object with \"op\": \
 {\"op\":\"add\",\"piece\":{\"kind\":\"jump_pad\",\"x\":0,\"z\":6,\"to_x\":0,\"to_y\":6,\"to_z\":0}} (to is the top of the throw), \
 {\"op\":\"add\",\"piece\":{\"kind\":\"teleporter\",\"x\":4,\"z\":0,\"to_x\":-20,\"to_y\":0,\"to_z\":8,\"facing\":90}}, \
 {\"op\":\"add\",\"piece\":{\"kind\":\"lift\",\"x\":9,\"y\":0,\"z\":0,\"to_x\":9,\"to_y\":4,\"to_z\":0,\"seconds\":2}}. \
+Materials are optional: {\"op\":\"set_material\",\"material\":{\"name\":\"brick\",\"image\":\"textures/brick.jpg\",\"size\":2}} \
+(the image lies in the folder of the level file), then {\"op\":\"set\",\"name\":\"block_1\",\"fields\":{\"skins\":[{\"material\":\"brick\"}, \
+{\"material\":\"tile\",\"to\":[0,1,0]}]}} (to is the side that faces that way; blocks, ramps and brushes have skins), or on a curve \
+{\"material\":\"brick\"}; {\"op\":\"remove_material\",\"name\":\"brick\"}. \
 Roles: solid, floor, wall, cover, climb, danger, water, blocker, deco. Sides and up: north (-z), south (+z), east (+x), west (-x). \
 Marker types: start, spawn, goal, checkpoint, enemy, pickup, camera. Call blockout_schema for every field.";
     json!([
@@ -331,6 +338,7 @@ Marker types: start, spawn, goal, checkpoint, enemy, pickup, camera. Call blocko
                 "labels": { "type": "boolean", "description": "Write piece names (default true)." },
                 "checks": { "type": "boolean", "description": "Draw the check results (default true)." },
                 "blockers": { "type": "boolean", "description": "Draw blockers, the walls the player does not see (default true). Levels from Quake III Arena have many." },
+                "materials": { "type": "boolean", "description": "Draw the level's materials (default true). False shows every piece in the colour of its role. The plan never shows them." },
                 "highlight": { "type": "array", "items": { "type": "string" }, "description": "Pieces to outline." },
                 "out": { "type": "string", "description": "Also save the PNG here." }
             }, "required": ["file"] }

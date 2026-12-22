@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::floor::{Floor, LEAST_APART};
 use crate::hull::Hull;
+use crate::material::{Material, Skin};
 
 /// The value of [`Level::format`] this version writes and reads.
 pub const FORMAT: &str = "blockout/1";
@@ -36,6 +37,9 @@ pub struct Level {
     /// heights of the rooms. A piece is on the highest floor not above it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub floors: Vec<Floor>,
+    /// The looks that pieces can have, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub materials: Vec<Material>,
     /// Every piece of the level. Names are unique.
     pub pieces: Vec<Piece>,
 }
@@ -48,6 +52,7 @@ impl Default for Level {
             player: Player::default(),
             grid: 0.25,
             floors: Vec::new(),
+            materials: Vec::new(),
             pieces: Vec::new(),
         }
     }
@@ -414,6 +419,9 @@ pub struct Block {
     /// Size north-south.
     pub d: f32,
     pub role: Role,
+    /// Materials on its sides. Without any it has the colour of its role.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<Skin>,
 }
 
 impl Default for Block {
@@ -427,6 +435,7 @@ impl Default for Block {
             h: 1.0,
             d: 1.0,
             role: Role::Solid,
+            skins: Vec::new(),
         }
     }
 }
@@ -446,6 +455,9 @@ pub struct Ramp {
     /// The direction it rises toward.
     pub up: Dir,
     pub role: Role,
+    /// Materials on its sides. Without any it has the colour of its role.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<Skin>,
 }
 
 impl Default for Ramp {
@@ -460,6 +472,7 @@ impl Default for Ramp {
             d: 4.0,
             up: Dir::North,
             role: Role::Floor,
+            skins: Vec::new(),
         }
     }
 }
@@ -552,6 +565,9 @@ pub struct Brush {
     /// The corners as [x, y, z] from there, 4 to 128 of them in any order.
     pub points: Vec<[f32; 3]>,
     pub role: Role,
+    /// Materials on its sides. Without any it has the colour of its role.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skins: Vec<Skin>,
 }
 
 impl Default for Brush {
@@ -563,6 +579,7 @@ impl Default for Brush {
             z: 0.0,
             points: Self::prism(&[[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]], 2.0),
             role: Role::Solid,
+            skins: Vec::new(),
         }
     }
 }
@@ -602,6 +619,13 @@ pub struct Curve {
     /// How thick the sheet is.
     pub thick: f32,
     pub role: Role,
+    /// The name of its material. Without one it has the colour of its role.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub material: String,
+    /// Where on the picture each point is, as [across, down] in widths and
+    /// heights of it. Without it, the picture lies along the sheet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub uv: Vec<[f32; 2]>,
 }
 
 impl Default for Curve {
@@ -620,6 +644,8 @@ impl Default for Curve {
                 .collect(),
             thick: 0.1,
             role: Role::Solid,
+            material: String::new(),
+            uv: Vec::new(),
         }
     }
 }
@@ -1096,6 +1122,47 @@ impl Piece {
         *y = crate::floor::round(*y);
     }
 
+    /// The materials on its sides.
+    pub fn skins(&self) -> &[Skin] {
+        match self {
+            Piece::Block(p) => &p.skins,
+            Piece::Ramp(p) => &p.skins,
+            Piece::Brush(p) => &p.skins,
+            _ => &[],
+        }
+    }
+
+    /// The names of its materials, some maybe more than once.
+    pub fn materials(&self) -> impl Iterator<Item = &str> {
+        let curve = match self {
+            Piece::Curve(c) if !c.material.is_empty() => Some(c.material.as_str()),
+            _ => None,
+        };
+        let skins = self.skins().iter().map(|s| s.material.as_str());
+        skins.chain(curve).filter(|m| !m.is_empty())
+    }
+
+    /// Takes a material off it, and says whether it had it.
+    pub(crate) fn strip(&mut self, material: &str) -> bool {
+        let skins = match self {
+            Piece::Block(p) => &mut p.skins,
+            Piece::Ramp(p) => &mut p.skins,
+            Piece::Brush(p) => &mut p.skins,
+            Piece::Curve(c) if c.material == material => {
+                c.material.clear();
+                return true;
+            }
+            _ => return false,
+        };
+        let had = skins.len();
+        skins.retain(|s| s.material != material);
+        let stripped = skins.len() < had;
+        if stripped && skins.iter().all(|s| s.material.is_empty()) {
+            skins.clear();
+        }
+        stripped
+    }
+
     /// The default role of shapes made from this piece.
     pub fn role(&self) -> Option<Role> {
         match self {
@@ -1165,6 +1232,13 @@ impl Level {
         if !self.floors.is_empty() {
             let floors: Vec<String> = self.floors.iter().map(json).collect();
             out += &format!("  \"floors\": [\n    {}\n  ],\n", floors.join(",\n    "));
+        }
+        if !self.materials.is_empty() {
+            let materials: Vec<String> = self.materials.iter().map(json).collect();
+            out += &format!(
+                "  \"materials\": [\n    {}\n  ],\n",
+                materials.join(",\n    ")
+            );
         }
         out += "  \"pieces\": [";
         for (i, piece) in self.pieces.iter().enumerate() {
@@ -1328,6 +1402,7 @@ impl Level {
                 _ => {}
             }
         }
+        crate::material::validate(self)?;
         for (i, f) in self.floors.iter().enumerate() {
             if f.name.is_empty() {
                 bail!("a floor has no name");

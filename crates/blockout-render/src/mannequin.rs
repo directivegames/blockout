@@ -813,6 +813,7 @@ impl Mannequin {
                     color: [r, g, b, 1.0],
                     grid: 0.0,
                     material,
+                    uv: [0.0; 2],
                 }
             }));
             out.indices.extend(part.indices.iter().map(|i| base + i));

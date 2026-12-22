@@ -298,11 +298,20 @@ fn outline(points: &[Vec3]) -> Vec<Vec2> {
 /// The flat parts a curve is cut into stay this close to it, in metres.
 const CURVE_ERROR: f32 = 0.03;
 
-/// The thin solids that make up a curve.
-pub fn curve_hulls(c: &Curve) -> Vec<Hull> {
+/// A curve, cut into a net of places.
+struct Net {
+    /// Row after row.
+    grid: Vec<Vec<Vec3>>,
+    /// The way the sheet faces at each place, not of length 1.
+    out_of: Vec<Vec<Vec3>>,
+    /// Where on the picture each place is.
+    uv: Vec<Vec<Vec2>>,
+}
+
+fn net(c: &Curve) -> Option<Net> {
     let (cols, rows) = c.size();
     if cols < 3 || rows < 3 {
-        return Vec::new();
+        return None;
     }
     let base = Vec3::new(c.x, c.y, c.z);
     let at = |i: usize, j: usize| base + Vec3::from(c.points[j * cols + i]);
@@ -323,17 +332,22 @@ pub fn curve_hulls(c: &Curve) -> Vec<Hull> {
     };
     let us = steps(&parts(cols, rows, &|i, k| at(i, k)));
     let vs = steps(&parts(rows, cols, &|j, k| at(k, j)));
-    let grid: Vec<Vec<Vec3>> = vs
-        .iter()
-        .map(|&(j, v)| {
-            us.iter()
-                .map(|&(i, u)| {
-                    let row = |k: usize| bend(at(i, j + k), at(i + 1, j + k), at(i + 2, j + k), u);
-                    bend(row(0), row(1), row(2), v)
-                })
-                .collect()
-        })
-        .collect();
+    let on_net = |at: &dyn Fn(usize, usize) -> Vec3| -> Vec<Vec<Vec3>> {
+        let row = |&(j, v): &(usize, f32)| {
+            let place = |&(i, u): &(usize, f32)| {
+                let row = |k: usize| bend(at(i, j + k), at(i + 1, j + k), at(i + 2, j + k), u);
+                bend(row(0), row(1), row(2), v)
+            };
+            us.iter().map(place).collect()
+        };
+        vs.iter().map(row).collect()
+    };
+    let grid = on_net(&at);
+    let uv = if c.uv.len() == c.points.len() {
+        on_net(&|i, j| Vec2::from(c.uv[j * cols + i]).extend(0.0))
+    } else {
+        along(&grid)
+    };
     let (nu, nv) = (us.len(), vs.len());
     // The solids meet in the middle between their faces' directions, so the
     // curve has no cracks.
@@ -348,6 +362,73 @@ pub fn curve_hulls(c: &Curve) -> Vec<Hull> {
             }
         }
     }
+    let uv = uv.into_iter();
+    Some(Net {
+        grid,
+        out_of,
+        uv: uv
+            .map(|row| row.into_iter().map(|p| p.truncate()).collect())
+            .collect(),
+    })
+}
+
+/// How far along the sheet each place is, in metres.
+fn along(grid: &[Vec<Vec3>]) -> Vec<Vec<Vec3>> {
+    let mut out = vec![vec![Vec3::ZERO; grid[0].len()]; grid.len()];
+    for j in 0..grid.len() {
+        for i in 0..grid[0].len() {
+            if i > 0 {
+                out[j][i].x = out[j][i - 1].x + grid[j][i].distance(grid[j][i - 1]);
+            }
+            if j > 0 {
+                out[j][i].y = out[j - 1][i].y + grid[j][i].distance(grid[j - 1][i]);
+            }
+        }
+    }
+    out
+}
+
+/// A curve as a sheet without thickness, seen from both sides: its
+/// triangles, and where on a picture that covers `size` metres each corner
+/// is.
+pub fn curve_sheet(c: &Curve, size: f32) -> (Mesh, Vec<[f32; 2]>) {
+    let (mut mesh, mut uv) = (Mesh::default(), Vec::new());
+    let Some(net) = net(c) else {
+        return (mesh, uv);
+    };
+    let scale = if c.uv.is_empty() { 1.0 / size } else { 1.0 };
+    let width = net.grid[0].len() as u32;
+    for side in [1.0, -1.0] {
+        let first = mesh.positions.len() as u32;
+        for (j, row) in net.grid.iter().enumerate() {
+            for (i, p) in row.iter().enumerate() {
+                let n = net.out_of[j][i].normalize_or(Vec3::Y) * side;
+                mesh.positions.push(p.to_array());
+                mesh.normals.push(n.to_array());
+                uv.push((net.uv[j][i] * scale).to_array());
+            }
+        }
+        for j in 0..net.grid.len() as u32 - 1 {
+            for i in 0..width - 1 {
+                let a = first + j * width + i;
+                let (b, c, d) = (a + 1, a + width + 1, a + width);
+                if side > 0.0 {
+                    mesh.indices.extend([a, b, c, a, c, d]);
+                } else {
+                    mesh.indices.extend([a, c, b, a, d, c]);
+                }
+            }
+        }
+    }
+    (mesh, uv)
+}
+
+/// The thin solids that make up a curve.
+pub fn curve_hulls(c: &Curve) -> Vec<Hull> {
+    let Some(Net { grid, out_of, .. }) = net(c) else {
+        return Vec::new();
+    };
+    let (nu, nv) = (grid[0].len(), grid.len());
     let half = c.thick.max(0.02) / 2.0;
     let mut out = Vec::new();
     for j in 0..nv - 1 {
@@ -490,5 +571,26 @@ mod tests {
             mid.clamp(b.min, b.max).distance(mid) < 0.05
         });
         assert!(near);
+    }
+
+    #[test]
+    fn a_sheet_has_two_sides_and_the_picture_goes_along_it() {
+        let c = Curve::default();
+        let (mesh, uv) = curve_sheet(&c, 2.0);
+        assert_eq!(mesh.positions.len(), uv.len());
+        for t in mesh.indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(mesh.positions[t[k] as usize]));
+            let n = Vec3::from(mesh.normals[t[0] as usize]);
+            assert!((b - a).cross(c - a).dot(n) > 0.0);
+        }
+        // The arch is 2 m deep: one picture.
+        let deep = uv.iter().map(|v| v[1]).fold(0.0, f32::max);
+        assert!((deep - 1.0).abs() < 1e-4, "{deep}");
+        // Given places win.
+        let given = Curve {
+            uv: vec![[0.5, 0.25]; c.points.len()],
+            ..c
+        };
+        assert!(curve_sheet(&given, 2.0).1.iter().all(|v| *v == [0.5, 0.25]));
     }
 }

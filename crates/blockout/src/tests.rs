@@ -266,6 +266,20 @@ fn playing_walks_forward_and_leaves_a_trail() {
     assert!(rig.frame.s.play.is_none(), "Esc stops play mode");
     assert_eq!(rig.ed().trails.len(), 1);
     assert!(rig.ed().trails[0].len() > 5);
+    // It shows only when asked for, in View > Show play trails.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    rig.frame.s.keep_settings(file.clone());
+    assert!(!rig.frame.s.settings.show_trails);
+    rig.tap(Key::F10);
+    for key in [Key::ArrowRight, Key::ArrowRight, Key::End] {
+        rig.tap(key);
+    }
+    for key in [Key::ArrowUp, Key::ArrowUp, Key::ArrowUp, Key::Enter] {
+        rig.tap(key);
+    }
+    rig.step(2);
+    assert!(Settings::load(&file).show_trails);
 }
 
 #[test]
@@ -977,4 +991,56 @@ fn a_hidden_blocker_is_not_clicked_in_the_views() {
         }));
     }
     assert!(Editor::new(level, None).hide_blockers);
+}
+
+#[test]
+fn the_materials_button_and_f4_turn_materials_off_and_on_and_it_is_remembered() {
+    let mut level = demo();
+    level.materials.push(blockout_core::Material {
+        name: "brick".into(),
+        image: "textures/brick.png".into(),
+        ..Default::default()
+    });
+    let Some(mut rig) = Rig::new(level, None) else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("settings.json");
+    rig.frame.s.keep_settings(file.clone());
+    assert!(rig.frame.s.settings.materials, "on until turned off");
+    // The button is behind the tools: click along them until it answers.
+    let rows = [36.0, 60.0].into_iter();
+    let mut spots = rows.flat_map(|y| (0..W / 30).map(move |i| Pos2::new(i as f32 * 30.0, y)));
+    while rig.frame.s.settings.materials {
+        rig.click(spots.next().expect("a button in the toolbar"));
+    }
+    assert!(!Settings::load(&file).materials);
+    rig.tap(Key::F4);
+    assert!(Settings::load(&file).materials);
+    rig.tap(Key::P);
+    rig.tap(Key::F4);
+    assert!(rig.frame.s.play.is_some(), "it works while playing too");
+    assert!(!Settings::load(&file).materials);
+}
+
+#[test]
+fn saving_a_level_elsewhere_takes_its_pictures_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut level = demo();
+    level.materials.push(blockout_core::Material {
+        name: "brick".into(),
+        image: "textures/brick.png".into(),
+        ..Default::default()
+    });
+    let mut ed = Editor::new(level, None);
+    ed.pictures
+        .kept
+        .insert("textures/brick.png".into(), b"a picture".to_vec());
+    let to = |name: &str| dir.path().join(name).join("a.blockout.json");
+    for name in ["first", "second"] {
+        std::fs::create_dir(dir.path().join(name)).unwrap();
+        ed.save_as(&to(name)).unwrap();
+        let picture = to(name).with_file_name("textures").join("brick.png");
+        assert_eq!(std::fs::read(picture).unwrap(), b"a picture");
+    }
 }

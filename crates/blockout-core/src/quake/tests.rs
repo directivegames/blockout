@@ -137,8 +137,9 @@ fn the_checks_go_up_by_jump_pad_and_find_everything() {
     assert_eq!(whole(&l).len(), 2);
 }
 
-/// Writes a finished level with the shapes and texts of an editor file.
-fn finished(raw: &Raw, text: &str) -> Vec<u8> {
+/// The tables of a finished level with the shapes and texts of an editor
+/// file.
+fn lumps(raw: &Raw, text: &str) -> Vec<Vec<u8>> {
     let mut lumps: Vec<Vec<u8>> = vec![Vec::new(); 17];
     let int = |v: usize| (v as i32).to_le_bytes();
     let vector = |v: DVec3| v.as_vec3().to_array().map(f32::to_le_bytes).concat();
@@ -190,10 +191,16 @@ fn finished(raw: &Raw, text: &str) -> Vec<u8> {
     }
     lumps[0] = text.as_bytes().to_vec();
     lumps[0].push(0);
+    lumps
+}
+
+/// A finished level with these tables.
+fn file(lumps: &[Vec<u8>]) -> Vec<u8> {
+    let int = |v: usize| (v as i32).to_le_bytes();
     let mut out = b"IBSP".to_vec();
     out.extend(int(46));
     let mut at = 8 + 17 * 8;
-    for l in &lumps {
+    for l in lumps {
         out.extend(int(at));
         out.extend(int(l.len()));
         at += l.len();
@@ -221,7 +228,7 @@ fn entities(raw: &Raw) -> String {
 
 fn sample_bsp() -> Vec<u8> {
     let raw = map::read(&sample()).unwrap();
-    finished(&raw, &entities(&raw))
+    file(&lumps(&raw, &entities(&raw)))
 }
 
 #[test]
@@ -422,4 +429,149 @@ fn only_the_parts_asked_for_are_read_from_a_large_zip_file() {
     assert_eq!(zip.read("maps/small.bsp").unwrap(), b"small");
     assert!(count.get() < 100_000, "{}", count.get());
     assert_eq!(zip.read("large.bin").unwrap(), noise);
+}
+
+/// A floor and a flame with pictures, a solid no one sees beside the floor,
+/// and a place that ends where the floor does.
+fn painted() -> Vec<u8> {
+    let shapes = [
+        brush([-64, -64, -16], [64, 64, 0], "base/floor"),
+        brush([64, -64, -16], [80, 64, 0], "base/floor"),
+        brush([0, 0, 0], [32, 8, 32], "common/trigger"),
+        brush([-640, -640, -32], [640, 640, 0], "common/trigger"),
+    ];
+    let text = format!("{{\n\"classname\" \"worldspawn\"\n{}}}\n", shapes.concat());
+    let raw = map::read(&text).unwrap();
+    let mut l = lumps(&raw, &entities(&raw));
+    l[1].clear();
+    let looks = [
+        ("textures/t/stone", 0u32, 1u32),
+        ("textures/common/caulk", 0x80, 1),
+        ("textures/t/flame", 0, 0x2000_0000),
+        ("textures/common/trigger", 0x80, 0x4000_0000),
+    ];
+    for (name, surface, contents) in looks {
+        let mut row = name.as_bytes().to_vec();
+        row.resize(64, 0);
+        l[1].extend(row);
+        l[1].extend(surface.to_le_bytes());
+        l[1].extend(contents.to_le_bytes());
+    }
+    // One look for each brush, on all its sides.
+    for i in 0..4 {
+        let look = (i as i32).to_le_bytes();
+        l[8][i * 12 + 8..][..4].copy_from_slice(&look);
+        for s in i * 6..i * 6 + 6 {
+            l[9][s * 8 + 4..][..4].copy_from_slice(&look);
+        }
+    }
+    let faces: [(i32, [f32; 3], [[f32; 3]; 4]); 2] = [
+        (
+            0,
+            [0.0, 0.0, 1.0],
+            [
+                [-64.0, -64.0, 0.0],
+                [-64.0, 64.0, 0.0],
+                [64.0, 64.0, 0.0],
+                [64.0, -64.0, 0.0],
+            ],
+        ),
+        (
+            2,
+            [0.0, -1.0, 0.0],
+            [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 32.0],
+                [32.0, 0.0, 32.0],
+                [32.0, 0.0, 0.0],
+            ],
+        ),
+    ];
+    for (i, (look, normal, corners)) in faces.iter().enumerate() {
+        let mut row = [[0u8; 4]; 26];
+        for (at, v) in [(0, *look), (2, 1), (3, i as i32 * 4), (4, 4)] {
+            row[at] = v.to_le_bytes();
+        }
+        for k in 0..3 {
+            row[21 + k] = normal[k].to_le_bytes();
+        }
+        l[13].extend(row.concat());
+        for c in corners {
+            // A picture is 64 units wide and 128 high.
+            let down = if *look == 0 { c[1] } else { c[2] };
+            for v in [c[0], c[1], c[2], c[0] / 64.0, down / 128.0] {
+                l[10].extend(v.to_le_bytes());
+            }
+            l[10].extend([0; 24]);
+        }
+    }
+    l[7][28..32].copy_from_slice(&2i32.to_le_bytes());
+    file(&l)
+}
+
+#[test]
+fn the_pictures_of_a_finished_level_lie_where_the_game_shows_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pak0.pk3");
+    // One brown point.
+    let mut tga = vec![0u8; 18];
+    (tga[2], tga[12], tga[14], tga[16]) = (2, 1, 1, 24);
+    tga.extend([20, 60, 120]);
+    let script = b"textures/t/flame\n{\n\tcull none\n\t{\n\t\tmap textures/t/fire.tga\n\t\tblendFunc add\n\t}\n}\n";
+    let bsp = painted();
+    let files: [(&str, &[u8]); 4] = [
+        ("maps/box.bsp", &bsp),
+        ("textures/t/stone.tga", &tga),
+        ("textures/t/fire.tga", &tga),
+        ("scripts/t.shader", script),
+    ];
+    std::fs::write(&path, zipped(&files)).unwrap();
+    let got = import(&path, None).unwrap();
+    let l = &got.level;
+    l.validate().unwrap();
+    let names: Vec<&str> = l.materials.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["t/flame", "t/stone"]);
+    assert_eq!(l.materials[0].see, See::Add);
+    let pictures: Vec<&str> = got.pictures.keys().map(String::as_str).collect();
+    assert_eq!(pictures, ["textures/t/fire.png", "textures/t/stone.png"]);
+
+    // The place is nothing to see, and the flame nothing to bump into.
+    let kinds: Vec<_> = l.pieces.iter().filter_map(|p| p.role()).collect();
+    assert_eq!(kinds.len(), 3, "{:?}", l.pieces);
+    let flame = l.pieces.iter().position(|p| p.role() == Some(Role::Deco));
+    let flame = flame.expect("the flame is there");
+    let built = build(l);
+    assert!(built.light.contains(&flame));
+    let names = crate::material::by_name(l);
+    let solid = |i: usize| built.solids.iter().find(|s| s.piece == i).unwrap();
+    let sides = crate::material::dress(l, &names, solid(flame));
+    assert_eq!(sides.iter().map(|d| d.uv.len()).sum::<usize>(), 4);
+
+    // The solid that is never seen looks like its neighbour.
+    let unseen = l
+        .pieces
+        .iter()
+        .find(|p| crate::geom::piece_bounds(l, p).unwrap().min.x == 2.0);
+    let skins = unseen.unwrap().skins();
+    assert_eq!(skins.len(), 1);
+    assert_eq!((skins[0].material.as_str(), skins[0].to), ("t/stone", None));
+
+    // On the floor, 2 m east is a picture further, and 4 m north another.
+    let floor = l
+        .pieces
+        .iter()
+        .position(|p| p.skins().iter().any(|s| s.to == Some([0.0, 1.0, 0.0])))
+        .unwrap();
+    let mut seen = 0;
+    for d in crate::material::dress(l, &names, solid(floor)) {
+        for ((p, n), uv) in d.mesh.positions.iter().zip(&d.mesh.normals).zip(&d.uv) {
+            if n[1] > 0.9 {
+                seen += 1;
+                for off in [uv[0] - p[0] / 2.0, uv[1] + p[2] / 4.0] {
+                    assert!((off - off.round()).abs() < 1e-3, "{p:?} {uv:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(seen, 4);
 }

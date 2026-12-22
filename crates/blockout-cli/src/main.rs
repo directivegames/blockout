@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
+use blockout_core::Pictures;
 use blockout_core::level::{Level, Preset};
 
 const USAGE: &str = "Usage: blockout-cli <command> [options]
@@ -31,7 +32,7 @@ Commands:
       Run the checks. Exit code 1 when there are errors.
   render <file> --out <png> [--view plan|top|iso|eye:<marker>|camera:<marker>]
          [--size <w>x<h>] [--floor <name>] [--cut <height>] [--no-labels] [--no-checks]
-         [--no-blockers] [--highlight <name,name>]
+         [--no-blockers] [--no-materials] [--highlight <name,name>]
       Draw the level. The plan view needs no graphics card.
   diff <old> <new> --out <png>
       Draw what changed: added green, removed red, changed amber.
@@ -78,6 +79,7 @@ const SWITCHES: &[&str] = &[
     "no-labels",
     "no-checks",
     "no-blockers",
+    "no-materials",
     "walk",
     "help",
 ];
@@ -181,8 +183,11 @@ fn run(args: &[String]) -> Result<ExitCode> {
             }
         }
         "render" => {
-            let level = Level::load(&a.file(0, "<file>")?)?;
-            let png = ops::render(&level, &render_args(&a)?)?;
+            let file = a.file(0, "<file>")?;
+            let level = Level::load(&file)?;
+            let mut args = render_args(&a)?;
+            args.pictures = (!a.has("no-materials")).then(|| Pictures::beside(&file));
+            let png = ops::render(&level, &args)?;
             let out = a.out()?;
             write(&out, &png)?;
             println!("Wrote {}.", out.display());

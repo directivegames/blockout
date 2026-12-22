@@ -713,6 +713,7 @@ mod tests {
             h: size[1],
             d: size[2],
             role,
+            ..Block::default()
         })
     }
 

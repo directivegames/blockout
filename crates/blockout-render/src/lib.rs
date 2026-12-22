@@ -14,6 +14,7 @@ pub mod mannequin;
 pub mod readback;
 mod renderer;
 pub mod scene;
+mod textures;
 
 pub use camera::Camera;
 pub use renderer::{Backdrop, Renderer, SAMPLE_COUNT};
@@ -21,6 +22,7 @@ pub use renderer::{Backdrop, Renderer, SAMPLE_COUNT};
 use blockout_core::check::Report;
 use blockout_core::geom::{Aabb, Built, build};
 use blockout_core::level::Level;
+use blockout_core::material::Pictures;
 use glam::Vec3;
 
 /// A line to draw over the level: a route, a play trail, a problem marker.
@@ -62,6 +64,9 @@ pub struct SceneInput<'a> {
     pub realistic: bool,
     /// Leave the lifts out: play mode draws them where they are.
     pub hide_lifts: bool,
+    /// Where the pictures of materials are. `None` draws every piece in the
+    /// colour of its role.
+    pub pictures: Option<&'a Pictures>,
 }
 
 /// Which way an image looks at the level.
@@ -141,12 +146,14 @@ pub fn camera_for(view: &View, level: &Level, built: &Built, aspect: f32) -> Cam
 const IMAGE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 /// Draws one picture of `level` without a window: RGBA8 rows, packed. With
-/// `report`, its route, problems and places to stand are drawn too.
+/// `report`, its route, problems and places to stand are drawn too. With
+/// `pictures`, materials are.
 pub fn render_image(
     level: &Level,
     report: Option<&Report>,
     view: &View,
     hide_blockers: bool,
+    pictures: Option<&Pictures>,
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>, String> {
@@ -195,6 +202,7 @@ pub fn render_image(
             backdrop: Backdrop::default(),
             realistic: false,
             hide_lifts: false,
+            pictures,
         },
     );
     let aspect = size.0 as f32 / size.1 as f32;
@@ -359,7 +367,7 @@ mod tests {
         let report = blockout_core::check::check(&level);
         let out = std::env::var_os("BLOCKOUT_RENDER_SAMPLES").map(std::path::PathBuf::from);
         for (name, view) in [("iso", View::Iso), ("top", View::Top)] {
-            let px = render_image(&level, Some(&report), &view, false, 640, 400).unwrap();
+            let px = render_image(&level, Some(&report), &view, false, None, 640, 400).unwrap();
             assert_eq!(px.len(), 640 * 400 * 4);
             let first = &px[0..4];
             assert!(
@@ -375,7 +383,7 @@ mod tests {
             yaw_deg: 90.0,
             pitch_deg: -5.0,
         };
-        let px = render_image(&level, None, &eye, false, 320, 200).unwrap();
+        let px = render_image(&level, None, &eye, false, None, 320, 200).unwrap();
         if let Some(dir) = &out {
             save_png(&dir.join("sample-eye.png"), 320, 200, &px).unwrap();
         }
@@ -394,7 +402,8 @@ mod tests {
             yaw_deg: 90.0,
             pitch_deg: -5.0,
         };
-        let draw = |level: &Level, hide| render_image(level, None, &eye, hide, 160, 100).unwrap();
+        let draw =
+            |level: &Level, hide| render_image(level, None, &eye, hide, None, 160, 100).unwrap();
         let before = draw(&level, false);
         level.pieces.push(Piece::Block(Block {
             name: "clip".into(),
@@ -405,5 +414,63 @@ mod tests {
         }));
         assert_ne!(draw(&level, false), before);
         assert_eq!(draw(&level, true), before);
+    }
+
+    #[test]
+    fn a_material_shows_its_picture_and_a_missing_one_does_not_stop_the_rest() {
+        let _turn = GPU_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(e) = gpu::open() {
+            eprintln!("no GPU, skipped: {e}");
+            return;
+        }
+        let mut red = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([200, 10, 10, 255]))
+            .write_to(&mut red, image::ImageFormat::Png)
+            .unwrap();
+        let mut pictures = Pictures::default();
+        pictures
+            .kept
+            .insert("textures/red.png".into(), red.into_inner());
+        let mut level = Level::new("t", Preset::Fps);
+        for (name, image) in [("red", "textures/red.png"), ("lost", "textures/lost.png")] {
+            level.materials.push(blockout_core::Material {
+                name: name.into(),
+                image: image.into(),
+                ..Default::default()
+            });
+        }
+        level.pieces.push(Piece::Block(Block {
+            name: "wall".into(),
+            z: -5.0,
+            w: 20.0,
+            h: 8.0,
+            d: 1.0,
+            ..Block::default()
+        }));
+        let eye = View::Eye {
+            pos: Vec3::ZERO,
+            yaw_deg: 0.0,
+            pitch_deg: 0.0,
+        };
+        // The middle of the image: how much red it has over green.
+        let red = |level: &Level, pictures| {
+            let px = render_image(level, None, &eye, false, pictures, 160, 100).unwrap();
+            let at = (50 * 160 + 80) * 4;
+            i32::from(px[at]) - i32::from(px[at + 1])
+        };
+        let mut wear = |name: &str| {
+            let Piece::Block(b) = &mut level.pieces[0] else {
+                panic!()
+            };
+            b.skins = vec![blockout_core::Skin {
+                material: name.into(),
+                ..Default::default()
+            }];
+            level.clone()
+        };
+        let level = wear("red");
+        assert!(red(&level, Some(&pictures)) > 60);
+        assert!(red(&level, None) < 30, "materials are off");
+        assert!(red(&wear("lost"), Some(&pictures)) < 60);
     }
 }

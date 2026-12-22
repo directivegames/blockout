@@ -24,7 +24,7 @@ pub struct Frame {
     renderer: Renderer,
     pub s: Session,
     /// What the 3D scene was last built from.
-    built_for: Option<(u64, bool, bool, Backdrop)>,
+    built_for: Option<(u64, bool, bool, bool, bool, Backdrop)>,
     started: Instant,
 }
 
@@ -159,6 +159,7 @@ impl Frame {
                 let mut ed = Editor::unsaved(got.level);
                 // They cover the walls they lie on.
                 ed.hide_blockers = true;
+                ed.pictures.kept = got.pictures;
                 self.show(ed, text);
             }
             Err(e) => self.could_not_open(path, &e),
@@ -248,7 +249,10 @@ impl Frame {
             sky: rgb(look.sky),
             ground: rgb(look.ground),
         };
-        let key = (self.s.ed.scene_version, playing, realistic, backdrop);
+        let materials = self.s.settings.materials;
+        let version = self.s.ed.scene_version;
+        let trails = self.s.settings.show_trails;
+        let key = (version, playing, realistic, materials, trails, backdrop);
         if self.built_for != Some(key) {
             self.built_for = Some(key);
             let ed = &self.s.ed;
@@ -262,7 +266,7 @@ impl Frame {
                 }
                 lines.extend(report);
             }
-            for trail in &ed.trails {
+            for trail in ed.trails.iter().filter(|_| trails) {
                 for w in trail.windows(2) {
                     lines.push(Line {
                         a: w[0] + Vec3::Y * 0.12,
@@ -295,6 +299,7 @@ impl Frame {
                     backdrop,
                     realistic,
                     hide_lifts: playing,
+                    pictures: materials.then_some(&ed.pictures),
                 },
             );
         }

@@ -211,6 +211,8 @@ fn plan_pixmap(level: &Level, opts: &PlanOptions, old: Option<&Level>) -> Result
         .iter()
         .filter(|s| opts.cut.is_none_or(|c| s.shape.bounds().min.y < c))
         .filter(|s| opts.blockers || s.role != Role::Blocker)
+        // Beams of light would cover what is under them.
+        .filter(|s| !built.light.contains(&s.piece) || s.role == Role::Water)
         .filter(|s| floor.is_none_or(|f| floors.of_solid(level, s) == Some(f)))
         .collect();
     solids.sort_by(|a, b| a.shape.bounds().max.y.total_cmp(&b.shape.bounds().max.y));

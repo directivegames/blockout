@@ -47,6 +47,7 @@ pub fn show(ui: &egui::Ui, area: Rect, ed: &Editor, play: &Play) {
         .iter()
         // The player cannot see a blocker either.
         .filter(|s| s.role != Role::Blocker)
+        .filter(|s| !ed.built.light.contains(&s.piece) || s.role == Role::Water)
         .filter(|s| ed.floors.of_solid(&ed.level, s) == Some(floor))
         .collect();
     solids.sort_by(|a, b| a.shape.bounds().max.y.total_cmp(&b.shape.bounds().max.y));

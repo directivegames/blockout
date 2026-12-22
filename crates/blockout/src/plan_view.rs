@@ -82,7 +82,8 @@ pub fn frame(ed: &mut Editor, rect: Rect) {
     }
 }
 
-pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
+/// Draws the view. `trails` also shows where the player went.
+pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor, trails: bool) {
     let id = egui::Id::unique("plan_view");
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -112,7 +113,8 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
         .filter(|s| ed.cut.is_none_or(|c| s.shape.bounds().min.y < c))
         .filter(|s| {
             let name = ed.level.pieces.get(s.piece).map(|p| p.name());
-            ed.shows(s.role) || name.is_some_and(|n| ed.selection.iter().any(|x| x == n))
+            let beam = ed.built.light.contains(&s.piece) && s.role != Role::Water;
+            (ed.shows(s.role) && !beam) || name.is_some_and(|n| ed.selection.iter().any(|x| x == n))
         })
         .filter(|s| shown.is_none_or(|f| ed.floors.of_solid(&ed.level, s) == Some(f)))
         .collect();
@@ -239,7 +241,7 @@ pub fn show(ui: &mut egui::Ui, rect: Rect, ed: &mut Editor) {
             painter.add(egui::Shape::line(pts, line));
         }
     }
-    for trail in &ed.trails {
+    for trail in ed.trails.iter().filter(|_| trails) {
         let points: Vec<[f32; 3]> = trail.iter().map(|p| p.to_array()).collect();
         for part in shown_parts(&points, line_shown) {
             let pts = part.iter().map(|p| v.to_screen(p[0], p[2])).collect();

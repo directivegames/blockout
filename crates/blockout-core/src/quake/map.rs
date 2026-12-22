@@ -207,6 +207,7 @@ fn shape(t: &mut Tokens, model: &mut Model) -> Result<Option<DVec3>> {
                     width: cols,
                     points,
                     stuff,
+                    look: None,
                 });
             }
         }
@@ -273,6 +274,8 @@ fn add_brush(model: &mut Model, mut planes: Vec<Plane>, shaders: &[&str]) -> Opt
     model.brushes.push(RawBrush {
         planes,
         stuff: stuff(shaders),
+        sides: Vec::new(),
+        named: None,
     });
     None
 }

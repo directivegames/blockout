@@ -5,6 +5,7 @@
 //! - [`command`]: the one list of edits, and undo.
 //! - [`geom`]: shapes built from pieces.
 //! - [`hull`]: free-form solids and curves.
+//! - [`material`]: how surfaces look.
 //! - [`check`]: reach and the design checks.
 //! - [`describe`]: a text summary.
 //! - [`plan`]: the top-down plan image, drawn on the CPU.
@@ -19,6 +20,7 @@ pub mod geom;
 pub mod gltf;
 pub mod hull;
 pub mod level;
+pub mod material;
 pub mod plan;
 pub mod quake;
 pub mod settings;
@@ -31,6 +33,7 @@ pub use describe::describe;
 pub use floor::{Floor, Floors};
 pub use geom::{Built, Shape, Solid, build};
 pub use level::{Level, Piece, Player, Preset, Role};
+pub use material::{Material, Pictures, Skin};
 
 /// The file extension of level files, after `.blockout`.
 pub const EXTENSION: &str = "blockout.json";

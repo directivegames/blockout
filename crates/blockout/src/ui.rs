@@ -126,6 +126,11 @@ impl Session {
         }
     }
 
+    fn toggle_materials(&mut self) {
+        self.settings.materials = !self.settings.materials;
+        self.save_settings();
+    }
+
     fn toggle_fps(&mut self) {
         self.settings.show_fps = !self.settings.show_fps;
         self.save_settings();
@@ -166,6 +171,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         actions: Vec::new(),
         view3d: None,
     };
+    if ui.input(|i| i.key_pressed(egui::Key::F4) && i.modifiers.is_none()) {
+        s.toggle_materials();
+    }
     if ui.input(|i| i.key_pressed(egui::Key::F3)) {
         s.toggle_fps();
     }
@@ -184,7 +192,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         keys(ui, s, &mut out);
     }
     menu(ui, s, keys_on, &mut out);
-    toolbar(ui, &mut s.ed);
+    toolbar(ui, s);
     status_bar(ui, s, &mut out);
     problems_panel(ui, &mut s.ed);
     s.tree.show(ui, &mut s.ed);
@@ -247,7 +255,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut Session) -> Out {
         );
     }
     if let Some(r) = rp {
-        crate::plan_view::show(ui, r, ed);
+        crate::plan_view::show(ui, r, ed, s.settings.show_trails);
         let floor = match ed.floor_shown().map(|f| &ed.floors.list()[f]) {
             Some(f) => format!("{}, {} m", f.name, f.y),
             None => "all floors".into(),
@@ -581,6 +589,8 @@ fn item(ui: &mut egui::Ui, nav: &mut MenuKeys, text: &str, keys: &str) -> bool {
 fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
     s.menu_keys.begin(ui, keys_on);
     let mut toggle_fps = false;
+    let mut toggle_trails = false;
+    let mut toggle_materials = false;
     egui::Panel::top("menu")
         .frame(
             egui::Frame::new()
@@ -667,6 +677,12 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                     if changed {
                         ed.scene_version += 1;
                     }
+                    let mut on = s.settings.materials;
+                    let show = ui.checkbox(&mut on, "Show materials  (F4)");
+                    toggle_materials = nav.item(ui, show).changed();
+                    let mut on = s.settings.show_trails;
+                    let show = ui.checkbox(&mut on, "Show play trails");
+                    toggle_trails = nav.item(ui, show).changed();
                     let theme = ui.button("Theme…");
                     if nav.item(ui, theme).clicked() {
                         s.themes.toggle(ui.ctx());
@@ -709,6 +725,13 @@ fn menu(ui: &mut egui::Ui, s: &mut Session, keys_on: bool, out: &mut Out) {
                 });
             });
         });
+    if toggle_materials {
+        s.toggle_materials();
+    }
+    if toggle_trails {
+        s.settings.show_trails = !s.settings.show_trails;
+        s.save_settings();
+    }
     if toggle_fps {
         s.toggle_fps();
     }
@@ -735,7 +758,10 @@ fn build_button(ui: &mut egui::Ui, ed: &mut Editor) {
     }
 }
 
-fn toolbar(ui: &mut egui::Ui, ed: &mut Editor) {
+fn toolbar(ui: &mut egui::Ui, s: &mut Session) {
+    let mut toggle_materials = false;
+    let materials = s.settings.materials;
+    let ed = &mut s.ed;
     let look = style::look(ui.ctx());
     egui::Panel::top("tools")
         .frame(egui::Frame::new().fill(look.title_bar).inner_margin(egui::Margin::symmetric(8, 5)))
@@ -756,6 +782,14 @@ fn toolbar(ui: &mut egui::Ui, ed: &mut Editor) {
                     }
                 }
                 ui.separator();
+                let some = !ed.level.materials.is_empty();
+                let button = egui::Button::selectable(materials && some, "Materials");
+                toggle_materials = ui
+                    .add_enabled(some, button)
+                    .on_hover_text("Draw the pieces with their materials, or in the plain colours of their roles (F4).")
+                    .on_disabled_hover_text("This level has no materials.")
+                    .clicked();
+                ui.separator();
                 let mut cut = ed.cut.is_some();
                 if ui
                     .checkbox(&mut cut, "Cut plan at")
@@ -774,6 +808,9 @@ fn toolbar(ui: &mut egui::Ui, ed: &mut Editor) {
                 }
             });
         });
+    if toggle_materials {
+        s.toggle_materials();
+    }
 }
 
 fn status_bar(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
@@ -1188,6 +1225,46 @@ fn player_label(k: &str) -> String {
     }
 }
 
+/// Picks one material for a whole piece. Gives the field to change.
+fn material_field(ui: &mut egui::Ui, level: &Level, piece: &Piece) -> Option<(String, Value)> {
+    let curve = matches!(piece, Piece::Curve(_));
+    let sides = matches!(piece, Piece::Block(_) | Piece::Ramp(_) | Piece::Brush(_));
+    if level.materials.is_empty() || !(curve || sides) {
+        return None;
+    }
+    const NONE: &str = "none";
+    let mut on_it: Vec<&str> = piece.materials().collect();
+    on_it.sort_unstable();
+    on_it.dedup();
+    let now = match on_it[..] {
+        [] => NONE.to_string(),
+        [one] => one.to_string(),
+        _ => format!("{} materials", on_it.len()),
+    };
+    ui.label("Material");
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(("material", piece.name()))
+        .selected_text(&now)
+        .show_ui(ui, |ui| {
+            let names = level.materials.iter().map(|m| m.name.as_str());
+            for name in std::iter::once(NONE).chain(names) {
+                if ui.selectable_label(now == name, name).clicked() {
+                    pick = Some(name);
+                }
+            }
+        });
+    ui.end_row();
+    let name = pick.filter(|p| *p != now)?;
+    let name = if name == NONE { "" } else { name };
+    Some(if curve {
+        ("material".into(), Value::from(name))
+    } else if name.is_empty() {
+        ("skins".into(), Value::Array(Vec::new()))
+    } else {
+        ("skins".into(), serde_json::json!([{ "material": name }]))
+    })
+}
+
 /// The choices for a field that holds one of a few words.
 fn choices(level: &Level, key: &str) -> Option<Vec<String>> {
     Some(match key {
@@ -1293,7 +1370,8 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
                 // How many points a row of a curve has is not for changing
                 // without the points.
                 let net = k == "width" && map.contains_key("points");
-                if k == "kind" || k == "name" || k == "text" || net {
+                let look = matches!(k.as_str(), "skins" | "material" | "uv");
+                if k == "kind" || k == "name" || k == "text" || net || look {
                     continue;
                 }
                 ui.label(field_label(k));
@@ -1353,6 +1431,9 @@ fn piece_properties(ui: &mut egui::Ui, ed: &mut Editor, name: &str) {
                     }
                 }
                 ui.end_row();
+            }
+            if let Some(change) = material_field(ui, &ed.level, &piece) {
+                set = Some(change);
             }
         });
     if let Some(Value::String(t)) = map.get("text") {
@@ -1439,6 +1520,7 @@ fn help_window(ui: &mut egui::Ui, open: &mut bool) {
                         ),
                         ("F", "frame the selection"),
                         ("F3", "show or hide the FPS"),
+                        ("F4", "turn materials on or off"),
                         ("Ctrl+D, Del", "duplicate, delete"),
                         (
                             "Alt or F10, Alt+letter",
@@ -1576,7 +1658,7 @@ fn play_ui(ui: &mut egui::Ui, s: &mut Session, out: &mut Out) {
         );
         painter.galley(at, g, Color32::WHITE);
     }
-    let hint = "WASD move · mouse look · Space jump · Shift run · Ctrl crouch · F fly · V view · M map · L light · N note · Esc edit";
+    let hint = "WASD move · mouse look · Space jump · Shift run · Ctrl crouch · F fly · V view · M map · L light · F4 materials · N note · Esc edit";
     let g = painter.layout_no_wrap(
         hint.into(),
         egui::FontId::proportional(13.0),

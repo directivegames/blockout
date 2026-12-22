@@ -7,7 +7,7 @@ use blockout_core::check::Severity;
 use blockout_core::command::{self, Command};
 use blockout_core::level::{Level, Preset};
 use blockout_core::plan::{self, PlanOptions};
-use blockout_core::{Report, check, describe};
+use blockout_core::{Pictures, Report, check, describe};
 use serde_json::{Value, json};
 
 /// Makes a new empty level file.
@@ -123,6 +123,8 @@ pub struct RenderArgs {
     pub checks: bool,
     /// Draw blockers, the walls the player does not see.
     pub blockers: bool,
+    /// Where the pictures of the level's materials are, to draw them.
+    pub pictures: Option<Pictures>,
     pub highlight: Vec<String>,
 }
 
@@ -137,6 +139,7 @@ impl Default for RenderArgs {
             labels: true,
             checks: true,
             blockers: true,
+            pictures: None,
             highlight: Vec::new(),
         }
     }

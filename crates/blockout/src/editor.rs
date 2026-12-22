@@ -10,7 +10,7 @@ use blockout_core::command::{Command, History};
 use blockout_core::geom::{Aabb, Built, build, piece_bounds};
 use blockout_core::hull::Hull;
 use blockout_core::level::{Level, MarkerType, Piece, Preset, Role};
-use blockout_core::{Floor, Floors, Report, check};
+use blockout_core::{Floor, Floors, Pictures, Report, check};
 use glam::{Vec2, Vec3};
 
 /// What a click or drag in a view does.
@@ -200,6 +200,8 @@ pub struct Editor {
     pub hide_ceilings: bool,
     /// Leave out the walls players do not see.
     pub hide_blockers: bool,
+    /// Where the pictures of the materials are.
+    pub pictures: Pictures,
     pub show_reach: bool,
     pub drag: Option<Drag>,
     pub plan_drag: Option<crate::plan_view::PlanDrag>,
@@ -243,6 +245,7 @@ impl Editor {
             .iter()
             .filter(|p| p.role() == Some(Role::Blocker));
         let hide_blockers = blockers.count() > 20;
+        let pictures = path.as_deref().map(Pictures::beside);
         Self {
             saved: level.clone(),
             checked: level.clone(),
@@ -267,6 +270,7 @@ impl Editor {
             cut: None,
             hide_ceilings: true,
             hide_blockers,
+            pictures: pictures.unwrap_or_default(),
             show_reach: true,
             drag: None,
             plan_drag: None,
@@ -710,7 +714,9 @@ impl Editor {
     }
 
     pub fn save_as(&mut self, path: &Path) -> anyhow::Result<()> {
+        self.pictures.save(&self.level, path, false)?;
         self.level.save(path)?;
+        self.pictures = Pictures::beside(path);
         self.path = Some(path.to_path_buf());
         self.saved = self.level.clone();
         self.file_time = modified(path);

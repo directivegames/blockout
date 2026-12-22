@@ -21,7 +21,7 @@ cargo run -p blockout -- examples/demo.blockout.json
 cargo run -p blockout-cli -- check examples/demo.blockout.json
 ```
 
-`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play] [--third-person] [--flat] [--theme <name>]` draws the window into an image without opening it, for scripts and agents. The theme is GitHub Light unless `--theme` names another. The 3D views fall back to a software GPU when there is no graphics card. `--third-person` and `--flat` start play mode: from behind the player, and without the realistic light.
+`blockout --screenshot out.png [level] [--layout split|3d|plan] [--select <piece>] [--play] [--third-person] [--flat] [--no-materials] [--theme <name>]` draws the window into an image without opening it, for scripts and agents. The theme is GitHub Light unless `--theme` names another. The 3D views fall back to a software GPU when there is no graphics card. `--third-person` and `--flat` start play mode: from behind the player, and without the realistic light.
 
 To see the mannequin's movement, draw it into one picture, a row for each way to move (add `front` to see it from ahead):
 
